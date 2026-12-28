@@ -19,9 +19,11 @@
 - 在 `NavigationBar.onRotationProposal` 与 `RotationButtonController.setRotateSuggestionButtonState` 中拦截外屏/合盖态的新增弹出请求。
 - **实测效果**：消除展开态弹出 `FloatingRotationButton` 后直接合盖导致的 `DequeueBuffer` 超时拖慢，内→外切屏 `FoldScreenListenerStubImpl: Screen on took ... ms.(full stage)` 由 `704–777 ms` 降至 **`480 ms`**。
 
-### 2. 隐藏手势小白条 & 移除底部占位
-- Hook `NavigationHandle.onDraw` 隐藏底部小白条，同时保留完整手势触发区域。
-- 将导航栏窗口的 `WindowInsets.Type.navigationBars()` 占位清零（仅在全面屏手势模式下生效）。
+### 2. 隐藏手势小白条 & 移除底部占位（保留旋转建议的关键前提）
+- **为什么需要 FoldNav 来隐藏小白条？** 在 HyperOS 中，如果直接打开系统设置自带的 **「隐藏手势提示线」**，系统会直接停用导航栏手势条视图链，导致系统的旋转建议按钮（`NavigationBar.onRotationProposal` / `RotationButtonController`）一并失效。
+- **FoldNav 的无损实现**：请保持**系统自带的「隐藏手势提示线」处于关闭状态**（即系统侧开启小白条），由 FoldNav 接管：
+  - Hook `NavigationHandle.onDraw` 仅跳过绘制小白条，不销毁视图，保留完整手势触发区与旋转建议链路；
+  - 仅将导航栏窗口的 `WindowInsets.Type.navigationBars()` 占位清零（窗口本身保持原尺寸，仅全面屏手势模式下生效）。
 - 使用 `ContentObserver` 与 `DisplayManager.DisplayListener` / `FoldStateListener` 异步缓存状态，**热路径零同步 IPC**。
 
 ### 3. 全局内屏状态栏 `140 px → 110 px`
@@ -48,9 +50,10 @@
 ## 安装与使用
 
 ### A. 安装 FoldNav LSPosed 模块
-1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-v0.9.apk` 并安装。
-2. 在 **LSPosed** 中启用 `FoldNav`，作用域**仅勾选「系统界面」（`com.android.systemui`）**，无需勾选微博或其他普通应用。
-3. 打开 FoldNav App 按需调整选项，点击右上角电源键 → **重启系统界面**（约 2 秒生效）。
+1. **前置系统设置（如需使用旋转建议）**：进入系统设置 → 桌面 → 系统导航方式 → 全面屏手势，**关闭系统自带的「隐藏手势提示线」**（保持系统侧小白条开启，否则系统不会触发旋转建议；视觉隐藏与去底部留白交由 FoldNav 处理）。
+2. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-v0.9.apk` 并安装。
+3. 在 **LSPosed** 中启用 `FoldNav`，作用域**仅勾选「系统界面」（`com.android.systemui`）**，无需勾选微博或其他普通应用。
+4. 打开 FoldNav App，开启「隐藏手势横条」「移除底部导航栏占位」，旋转建议保持默认「仅内屏」，点击右上角电源键 → **重启系统界面**（约 2 秒生效）。
 
 ### B. 安装全局内屏 110 px 模块（可选）
 1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-InnerBar110-KSU-v1.0.zip`。
