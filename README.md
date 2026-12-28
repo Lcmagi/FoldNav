@@ -104,5 +104,12 @@
 ## 开源协议与致谢
 
 - 本项目以 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 协议开源。
-- 感谢 **[HyperCeiler（西米露）](https://github.com/ReChronoRain/HyperCeiler)**（AGPL-3.0）在 HyperOS / MIUI 系统界面导航栏与旋转建议 Hook 思路上提供的启发。经源码核查，FoldNav 全部代码均为面向 AOSP / HyperOS SystemUI 的独立实现，**未直接复用 HyperCeiler 的源代码**。
+- 感谢 **[HyperCeiler（西米露）](https://github.com/ReChronoRain/HyperCeiler)**（AGPL-3.0）在**隐藏小白条、移除底栏占位与保留旋转建议**三个功能方向上的方案参考与启发。经逐文件核对源码，FoldNav 全部为面向 AOSP / HyperOS SystemUI 的独立实现，**未直接复用 HyperCeiler 的源代码**：
+
+| 功能 | HyperCeiler 实现方式 | FoldNav 实现方式 |
+| :--- | :--- | :--- |
+| 隐藏小白条 | 替换 `navigation_bar_home_handle_{light,dark}_color` 资源为透明 | Hook `NavigationHandle.onDraw` 跳过绘制 |
+| 移除底栏占位 | 替换 `navigation_bar_height` / `navigation_bar_frame_height` 等 `dimen` | 修改导航栏窗口 `providedInsets` 的 `navigationBars` 为 `Insets.NONE` |
+| 旋转建议 | 监听 `rotation_button_data` 强制触发显示 | 监听 `FoldStateListener` 实现仅内屏启用、外屏拦截与合盖瞬时同步移除 |
+
 - 感谢 **LSPosed** 与 **KernelSU** 开源社区。
