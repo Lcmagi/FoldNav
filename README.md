@@ -112,6 +112,10 @@
 
 ## 开源协议与致谢
 
-- 本项目以 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 协议开源。
-- 感谢 **[HyperCeiler（西米露）](https://github.com/ReChronoRain/HyperCeiler)** 在隐藏小白条、移除底栏占位与旋转建议功能思路上的启发（本项目为独立实现，未复用其源码）。
-- 感谢 **LSPosed** 与 **KernelSU** 开源社区。
+本项目以 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 协议开源。
+
+> FoldNav 在开发过程中参考了以下开源项目，感谢开发者们的贡献与支持（排名不分先后）：
+
+- **[HyperCeiler（西米露）](https://github.com/ReChronoRain/HyperCeiler)**
+- **[LSPosed](https://github.com/LSPosed/LSPosed)**
+- **[KernelSU](https://github.com/tiann/KernelSU)**
