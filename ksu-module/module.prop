@@ -1,0 +1,6 @@
+id=foldnav_innerbar_110
+name=FoldNav Inner StatusBar 110px (RRO)
+version=v1.0
+versionCode=1
+author=local.foldnav
+description=Inner-screen-only (sw550dp) static RRO overriding status_bar_height_default and status_bar_height_portrait from 140px to 110px on Xiaomi 18 Fold via post-fs-data overlayfs (no metamodule needed). Outer screen (126px) and display cutouts remain untouched.

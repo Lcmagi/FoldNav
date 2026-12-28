@@ -1,0 +1,30 @@
+# Binaries & packages
+*.apk
+*.idsig
+*.zip
+
+# Signing materials
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Build outputs
+build/
+out/
+dist/
+gen/
+classes/
+dex/
+
+# Local notes, deprecated experiments & tests
+HANDOFF.md
+CameraSpace.java
+tests/
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+*.iml
