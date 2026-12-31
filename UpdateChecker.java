@@ -14,11 +14,12 @@ final class UpdateChecker {
     static final String REPO_URL = "https://github.com/Lcmagi/FoldNav";
     static final String RELEASES_URL = "https://github.com/Lcmagi/FoldNav/releases";
 
+    // {zhLabel, enLabel, url, kind}
     private static final String[][] SOURCES = {
-            {"jsDelivr Fastly（大陆直连）", "https://fastly.jsdelivr.net/gh/Lcmagi/FoldNav@main/update.json", "manifest"},
-            {"jsDelivr CDN（大陆直连）", "https://cdn.jsdelivr.net/gh/Lcmagi/FoldNav@main/update.json", "manifest"},
-            {"gh-proxy（大陆代理）", "https://gh-proxy.com/https://raw.githubusercontent.com/Lcmagi/FoldNav/main/update.json", "manifest"},
-            {"GitHub 官方 API", "https://api.github.com/repos/Lcmagi/FoldNav/releases/latest", "github_api"}
+            {"jsDelivr Fastly（大陆直连）", "jsDelivr Fastly CDN", "https://fastly.jsdelivr.net/gh/Lcmagi/FoldNav@main/update.json", "manifest"},
+            {"jsDelivr CDN（大陆直连）", "jsDelivr CDN", "https://cdn.jsdelivr.net/gh/Lcmagi/FoldNav@main/update.json", "manifest"},
+            {"gh-proxy（大陆代理）", "gh-proxy Mirror", "https://gh-proxy.com/https://raw.githubusercontent.com/Lcmagi/FoldNav/main/update.json", "manifest"},
+            {"GitHub 官方 API", "GitHub Official API", "https://api.github.com/repos/Lcmagi/FoldNav/releases/latest", "github_api"}
     };
 
     static final class CheckResult {
@@ -54,7 +55,7 @@ final class UpdateChecker {
             PackageInfo pi = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             if (pi != null && pi.versionName != null) return pi.versionName;
         } catch (Throwable ignored) {}
-        return "1.1";
+        return "1.2";
     }
 
     static long getCurrentVersionCode(Context context) {
@@ -62,18 +63,18 @@ final class UpdateChecker {
             PackageInfo pi = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             if (pi != null) return pi.getLongVersionCode();
         } catch (Throwable ignored) {}
-        return 11L;
+        return 12L;
     }
 
-    static CheckResult check(Context context) {
+    static CheckResult check(Context context, boolean enMode) {
         String curName = getCurrentVersionName(context);
         long curCode = getCurrentVersionCode(context);
-        String lastErr = "网络连接超时或不可达";
+        String lastErr = enMode ? "Network timeout or unreachable" : "网络连接超时或不可达";
 
         for (String[] src : SOURCES) {
-            String label = src[0];
-            String url = src[1];
-            String kind = src[2];
+            String label = enMode ? src[1] : src[0];
+            String url = src[2];
+            String kind = src[3];
             try {
                 String body = httpGet(url, curName);
                 if (body == null || body.isEmpty()) continue;
@@ -124,7 +125,7 @@ final class UpdateChecker {
                             relUrl, apkUrl, mirrorUrl, notes, null);
                 }
             } catch (Throwable t) {
-                lastErr = t.getClass().getSimpleName() + ": " + (t.getMessage() != null ? t.getMessage() : "请求失败");
+                lastErr = t.getClass().getSimpleName() + ": " + (t.getMessage() != null ? t.getMessage() : "failed");
             }
         }
         return new CheckResult(false, false, "", curName, curName, RELEASES_URL, RELEASES_URL, "", "", lastErr);
