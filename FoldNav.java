@@ -19,8 +19,9 @@ public final class FoldNav implements IXposedHookLoadPackage {
     // Minimum visual height for the StatusBar window so 41px clock/network/battery icons never clip in borrow mode.
     private static final int MIN_VISUAL_H = 54;
 
-    private boolean compact, clear, reportedTop, reportedBottom, reportedFailure, reportedIsland, reportedFoldHide;
+    private boolean compact, outerCompact, clear, reportedTop, reportedOuterTop, reportedBottom, reportedFailure, reportedIsland, reportedFoldHide;
     private int portHeight, landHeight, portVisualH, landVisualH, portPadding, landPadding;
+    private int outerHeight, outerVisualH, outerPadTop, outerPadBottom;
     private int rotationMode = ROTATION_INNER_ONLY;
     private volatile boolean folded, innerScreen, gestureMode;
     private volatile Boolean lastFoldState;
@@ -29,15 +30,21 @@ public final class FoldNav implements IXposedHookLoadPackage {
     private final java.util.Set<Object> rotationControllers =
             java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
 
-    // system_server (android) portrait cutout safeInsetTop sync state (only touched on boot/fold/rotate).
-    private volatile int sysPortRroCache = -2; // -2 = unprobed, 0 = inactive, >0 = active portrait RRO height
+    // system_server (android) portrait cutout safeInsetTop sync state (separate caches for inner & outer).
+    private volatile int sysPortRroCache = -2;
+    private volatile int sysOuterRroCache = -2;
     private volatile DisplayCutout lastOrigCutout;
     private volatile DisplayCutout lastPatchedCutout;
+    private volatile DisplayCutout lastOrigOuterCutout;
+    private volatile DisplayCutout lastPatchedOuterCutout;
     private volatile boolean reportedCutoutSync;
+    private volatile boolean reportedOuterCutoutSync;
+    private volatile boolean reportedRotationDefault;
 
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam app) {
         if (ANDROID.equals(app.packageName) && ANDROID.equals(app.processName)) {
             installSystemServerCutoutHook(app.classLoader);
+            installSystemServerRotationHook(app.classLoader);
             return;
         }
         if (!UI.equals(app.packageName) || !UI.equals(app.processName)) return;
@@ -49,7 +56,18 @@ public final class FoldNav implements IXposedHookLoadPackage {
                 try {
                     Bundle config = context.getContentResolver().call(
                             Uri.parse("content://local.foldnav.settings"), "load", null, null);
-                    if (config != null && config.getBoolean("enabled")) install(context, app.classLoader, config);
+                    if (config == null) return;
+                    if (config.getBoolean("enabled")) {
+                        install(context, app.classLoader, config);
+                    } else if (Settings.Secure.getInt(context.getContentResolver(),
+                            "show_rotation_suggestions", -1) == -1) {
+                        // FoldNav master switch is OFF, but our system_server hook enabled the default=1.
+                        // Suppress rotation suggestions in SystemUI so toggling OFF works immediately
+                        // without requiring a full LSPosed disable + soft reboot.
+                        rotationMode = ROTATION_OFF;
+                        installRotationHooks(app.classLoader);
+                        XposedBridge.log("FoldNav: disabled -> suppress rotation suggestions");
+                    }
                 } catch (Throwable failure) {
                     XposedBridge.log("FoldNav: settings unavailable " + failure);
                 }
@@ -77,18 +95,24 @@ public final class FoldNav implements IXposedHookLoadPackage {
                     int rotation = (Integer) call.args[0];
                     int width = (Integer) call.args[1];
                     int height = (Integer) call.args[2];
-                    // Strictly inner screen portrait (ROTATION_0, 1672x2364) only.
-                    // Landscape (2364x1672), upside-down, and outer screen (1168x1712) are untouched.
-                    if (rotation != Surface.ROTATION_0 || width != 1672 || height != 2364) return;
+                    if (rotation != Surface.ROTATION_0) return;
 
-                    int targetTop = resolveSystemServerPortRroHeight();
+                    boolean isInnerPort = (width == 1672 && height == 2364);
+                    boolean isOuterPort = (width == 1168 && height == 1712);
+                    if (!isInnerPort && !isOuterPort) return;
+
+                    int targetTop = isInnerPort
+                            ? resolveSystemServerRroHeight("local.foldnav.overlay.innerbar", true)
+                            : resolveSystemServerRroHeight("local.foldnav.overlay.outerbar", false);
                     if (targetTop <= 0) return;
 
                     DisplayCutout orig = (DisplayCutout) call.args[3];
                     if (orig.getSafeInsetTop() <= targetTop) return;
 
-                    if (orig == lastOrigCutout && lastPatchedCutout != null) {
-                        call.args[3] = lastPatchedCutout;
+                    DisplayCutout cachedOrig = isInnerPort ? lastOrigCutout : lastOrigOuterCutout;
+                    DisplayCutout cachedPatched = isInnerPort ? lastPatchedCutout : lastPatchedOuterCutout;
+                    if (orig == cachedOrig && cachedPatched != null) {
+                        call.args[3] = cachedPatched;
                         return;
                     }
                     try {
@@ -100,14 +124,24 @@ public final class FoldNav implements IXposedHookLoadPackage {
                         Object patchedObj = XposedHelpers.callMethod(orig, "replaceSafeInsets", safe);
                         if (patchedObj instanceof DisplayCutout) {
                             DisplayCutout patched = (DisplayCutout) patchedObj;
-                            lastOrigCutout = orig;
-                            lastPatchedCutout = patched;
-                            call.args[3] = patched;
-                            if (!reportedCutoutSync) {
-                                XposedBridge.log("FoldNav: synced inner portrait cutout safeInsetTop "
-                                        + orig.getSafeInsetTop() + " -> " + targetTop);
-                                reportedCutoutSync = true;
+                            if (isInnerPort) {
+                                lastOrigCutout = orig;
+                                lastPatchedCutout = patched;
+                                if (!reportedCutoutSync) {
+                                    XposedBridge.log("FoldNav: synced inner portrait cutout safeInsetTop "
+                                            + orig.getSafeInsetTop() + " -> " + targetTop);
+                                    reportedCutoutSync = true;
+                                }
+                            } else {
+                                lastOrigOuterCutout = orig;
+                                lastPatchedOuterCutout = patched;
+                                if (!reportedOuterCutoutSync) {
+                                    XposedBridge.log("FoldNav: synced outer portrait cutout safeInsetTop "
+                                            + orig.getSafeInsetTop() + " -> " + targetTop);
+                                    reportedOuterCutoutSync = true;
+                                }
                             }
+                            call.args[3] = patched;
                         }
                     } catch (Throwable t) {
                         if (!reportedFailure) {
@@ -123,8 +157,31 @@ public final class FoldNav implements IXposedHookLoadPackage {
         }
     }
 
-    private int resolveSystemServerPortRroHeight() {
-        int cached = sysPortRroCache;
+    private void installSystemServerRotationHook(ClassLoader loader) {
+        try {
+            Class<?> miuiOrientation = XposedHelpers.findClassIfExists(
+                    "com.android.server.wm.MiuiOrientationImpl", loader);
+            if (miuiOrientation == null) {
+                XposedBridge.log("FoldNav: MiuiOrientationImpl unavailable in system_server");
+                return;
+            }
+            XposedHelpers.findAndHookMethod(miuiOrientation, "getShowRotationSuggestion", new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam call) {
+                    call.setResult(1);
+                    if (!reportedRotationDefault) {
+                        XposedBridge.log("FoldNav: enabled system_server rotation suggestion default -> 1");
+                        reportedRotationDefault = true;
+                    }
+                }
+            });
+            XposedBridge.log("FoldNav: system_server rotation suggestion default hook ready");
+        } catch (Throwable failure) {
+            XposedBridge.log("FoldNav: system_server rotation hook unavailable " + failure);
+        }
+    }
+
+    private int resolveSystemServerRroHeight(String pkg, boolean inner) {
+        int cached = inner ? sysPortRroCache : sysOuterRroCache;
         if (cached != -2) return cached;
         try {
             Class<?> atClass = Class.forName("android.app.ActivityThread");
@@ -135,18 +192,23 @@ public final class FoldNav implements IXposedHookLoadPackage {
             android.content.pm.PackageManager pm = sysCtx.getPackageManager();
             if (pm == null) return -1;
             try {
-                android.content.pm.PackageInfo info =
-                        pm.getPackageInfo("local.foldnav.overlay.innerbar", 0);
+                android.content.pm.PackageInfo info = pm.getPackageInfo(pkg, 0);
                 if (info == null) {
-                    sysPortRroCache = 0;
+                    if (inner) sysPortRroCache = 0; else sysOuterRroCache = 0;
                     return 0;
                 }
                 long vc = info.getLongVersionCode();
-                int h = (vc == 1L) ? 110 : ((vc >= 60L && vc <= 138L) ? (int) vc : 0);
-                sysPortRroCache = h;
+                int h;
+                if (inner) {
+                    h = (vc == 1L) ? 110 : ((vc >= 60L && vc <= 138L) ? (int) vc : 0);
+                    sysPortRroCache = h;
+                } else {
+                    h = (vc >= 56L && vc <= 124L) ? (int) vc : 0;
+                    sysOuterRroCache = h;
+                }
                 return h;
             } catch (android.content.pm.PackageManager.NameNotFoundException notInstalled) {
-                sysPortRroCache = 0;
+                if (inner) sysPortRroCache = 0; else sysOuterRroCache = 0;
                 return 0;
             }
         } catch (Throwable ignored) {
@@ -179,12 +241,23 @@ public final class FoldNav implements IXposedHookLoadPackage {
 
         int rroPort = detectActiveRroHeight(context, "local.foldnav.overlay.innerbar", 60, 160);
         int rroLand = detectActiveRroHeight(context, "local.foldnav.overlay.innerbar.land", 24, 160);
+        int rroOuter = detectActiveRroHeight(context, "local.foldnav.overlay.outerbar", 56, 130);
         if (rroPort > 0) {
             compact = true;
             portHeight = rroPort;
             landHeight = rroLand > 0 ? rroLand : rroPort;
             XposedBridge.log("FoldNav: rroActive port=" + portHeight + " land=" + landHeight
-                    + " -> lock compact=true");
+                    + (rroOuter > 0 ? (" outer=" + rroOuter) : "") + " -> lock compact=true");
+        }
+        if (rroOuter > 0) {
+            outerCompact = true;
+            outerHeight = rroOuter;
+            // Route 3 borrow mode: keep StatusBar visual window >= 92px & clock centered at y~62px
+            // (aligned with the centered physical lens & Super Island), while reporting smaller
+            // status_bar_height / Insets / DisplayCutout safeInsetTop to reclaim app forehead space.
+            outerVisualH = Math.max(outerHeight, 92);
+            outerPadBottom = outerVisualH >= 104 ? 4 : 0;
+            outerPadTop = Math.max(8, Math.min(34, 124 - outerVisualH + outerPadBottom));
         }
         portVisualH = Math.max(portHeight, MIN_VISUAL_H);
         landVisualH = Math.max(landHeight, MIN_VISUAL_H);
@@ -192,7 +265,7 @@ public final class FoldNav implements IXposedHookLoadPackage {
         rotationMode = config.getInt("rotationMode",
                 config.getBoolean("rotation", true) ? ROTATION_INNER_ONLY : ROTATION_OFF);
         mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-        boolean needFoldState = compact || rotationMode != ROTATION_ALL;
+        boolean needFoldState = compact || outerCompact || rotationMode != ROTATION_ALL;
         if (needFoldState) {
             android.hardware.display.DisplayManager dm =
                     context.getSystemService(android.hardware.display.DisplayManager.class);
@@ -234,7 +307,7 @@ public final class FoldNav implements IXposedHookLoadPackage {
         if (rotationMode != ROTATION_ALL) {
             installRotationHooks(loader);
         }
-        if (compact) {
+        if (compact || outerCompact) {
             int maxPortPad = Math.max(0, portVisualH - 44);
             int maxLandPad = Math.max(0, landVisualH - 44);
             int fallbackPortPad = Math.max(0, Math.min(maxPortPad, portVisualH - 68));
@@ -253,9 +326,13 @@ public final class FoldNav implements IXposedHookLoadPackage {
                     } catch (UnsupportedOperationException ignored) {
                         return;
                     }
-                    if (display == null || !isInner(display)) return;
-                    boolean land = isLandscapeRotation(display.getRotation());
-                    call.setResult(land ? landVisualH : portVisualH);
+                    if (display == null) return;
+                    if (compact && isInner(display)) {
+                        boolean land = isLandscapeRotation(display.getRotation());
+                        call.setResult(land ? landVisualH : portVisualH);
+                    } else if (outerCompact && isOuter(display) && !isLandscapeRotation(display.getRotation())) {
+                        call.setResult(outerVisualH);
+                    }
                 }
             });
             hook("com.android.internal.policy.SystemBarUtils", loader, "getStatusBarHeightForRotation",
@@ -269,18 +346,23 @@ public final class FoldNav implements IXposedHookLoadPackage {
                     } catch (UnsupportedOperationException ignored) {
                         return;
                     }
-                    if (display == null || !isInner(display)) return;
-                    int rot = (int) call.args[1];
-                    boolean land = isLandscapeRotation(rot);
-                    call.setResult(land ? landVisualH : portVisualH);
+                    if (display == null) return;
+                    if (compact && isInner(display)) {
+                        int rot = (int) call.args[1];
+                        boolean land = isLandscapeRotation(rot);
+                        call.setResult(land ? landVisualH : portVisualH);
+                    } else if (outerCompact && isOuter(display) && !isLandscapeRotation((int) call.args[1])) {
+                        call.setResult(outerVisualH);
+                    }
                 }
             });
         }
         XposedBridge.log("FoldNav: configured clear=" + clear + " compact=" + compact
                 + " port=" + portHeight + "(vis=" + portVisualH + ",pad=" + portPadding + ")"
                 + " land=" + landHeight + "(vis=" + landVisualH + ",pad=" + landPadding + ")"
+                + (outerCompact ? (" outer=" + outerHeight + "(vis=" + outerVisualH + ",top=" + outerPadTop + ",bot=" + outerPadBottom + ")") : "")
                 + " rotationMode=" + rotationMode);
-        if (!compact && !clear) return;
+        if (!compact && !outerCompact && !clear) return;
         XC_MethodHook windowHook = new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam call) {
                 if (!(call.args[1] instanceof WindowManager.LayoutParams)) return;
@@ -288,7 +370,7 @@ public final class FoldNav implements IXposedHookLoadPackage {
                 boolean island = compact && params.type == 2009
                         && "DynamicIslandWindow".contentEquals(params.getTitle());
                 if (params.type != STATUS && params.type != NAVIGATION && !island) return;
-                if (params.type == STATUS && !compact) return;
+                if (params.type == STATUS && !compact && !outerCompact) return;
                 if (params.type == NAVIGATION && !clear) return;
                 try {
                     View view = (View) call.args[0];
@@ -423,25 +505,42 @@ public final class FoldNav implements IXposedHookLoadPackage {
         int portrait = res.getIdentifier("status_bar_height_portrait", "dimen", "android");
         int landscape = res.getIdentifier("status_bar_height_landscape", "dimen", "android");
         int top = res.getIdentifier("status_bar_padding_top", "dimen", UI);
+        int bottom = res.getIdentifier("status_bar_padding_bottom", "dimen", UI);
         XC_MethodHook dimensions = new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam call) {
                 int id = (int) call.args[0];
-                if (id == 0 || (id != bar && id != portrait && id != landscape && id != top) || call.hasThrowable()) return;
+                if (id == 0 || (id != bar && id != portrait && id != landscape && id != top && id != bottom)
+                        || call.hasThrowable()) return;
                 Resources resources = (Resources) call.thisObject;
                 android.util.DisplayMetrics metrics = resources.getDisplayMetrics();
-                if (!innerSize(metrics.widthPixels, metrics.heightPixels)) return;
-                if (id == top && !UI.equals(resources.getResourcePackageName(id))) return;
-                if (!innerScreen || folded) return;
-                boolean isLand = metrics.widthPixels > metrics.heightPixels;
+                boolean matchInner = innerSize(metrics.widthPixels, metrics.heightPixels);
+                boolean matchOuter = !matchInner && outerSize(metrics.widthPixels, metrics.heightPixels);
+                if (!matchInner && !matchOuter) return;
+                if ((id == top || id == bottom) && !UI.equals(resources.getResourcePackageName(id))) return;
+
                 int value;
-                if (id == top) {
-                    value = isLand ? landPadding : portPadding;
-                } else if (id == portrait) {
-                    value = portVisualH;
-                } else if (id == landscape) {
-                    value = landVisualH;
+                if (matchInner) {
+                    if (!compact || !innerScreen || folded || id == bottom) return;
+                    boolean isLand = metrics.widthPixels > metrics.heightPixels;
+                    if (id == top) {
+                        value = isLand ? landPadding : portPadding;
+                    } else if (id == portrait) {
+                        value = portVisualH;
+                    } else if (id == landscape) {
+                        value = landVisualH;
+                    } else {
+                        value = isLand ? landVisualH : portVisualH;
+                    }
                 } else {
-                    value = isLand ? landVisualH : portVisualH;
+                    if (!outerCompact || (innerScreen && !folded)) return;
+                    if (metrics.widthPixels > metrics.heightPixels || id == landscape) return;
+                    if (id == top) {
+                        value = outerPadTop;
+                    } else if (id == bottom) {
+                        value = outerPadBottom;
+                    } else {
+                        value = outerVisualH;
+                    }
                 }
                 if (call.getResult() instanceof Float) call.setResult((float) value);
                 else call.setResult(value);
@@ -486,28 +585,43 @@ public final class FoldNav implements IXposedHookLoadPackage {
         return mode != null && innerSize(mode.getPhysicalWidth(), mode.getPhysicalHeight());
     }
 
+    private static boolean isOuter(Display display) {
+        if (display == null) return false;
+        Display.Mode mode = display.getMode();
+        return mode != null && outerSize(mode.getPhysicalWidth(), mode.getPhysicalHeight());
+    }
+
     private static boolean innerSize(int width, int height) {
         return Math.min(width, height) == 1672 && Math.max(width, height) == 2364;
     }
 
+    private static boolean outerSize(int width, int height) {
+        return Math.min(width, height) == 1168 && Math.max(width, height) == 1712;
+    }
+
     private void adjust(WindowManager.LayoutParams params, Display display, boolean isLand) {
         boolean top = params.type == STATUS;
-        if (top && !isInner(display)) return;
+        boolean innerDisp = isInner(display);
+        boolean outerDisp = !innerDisp && isOuter(display);
+        if (top && !((innerDisp && compact) || (outerDisp && outerCompact && !isLand))) return;
         Object[] providers = (Object[]) XposedHelpers.getObjectField(params, "providedInsets");
         if (providers == null) return;
-        int targetH = isLand ? landHeight : portHeight;
-        int visualH = isLand ? landVisualH : portVisualH;
+        int targetH = outerDisp ? outerHeight : (isLand ? landHeight : portHeight);
+        int visualH = outerDisp ? outerVisualH : (isLand ? landVisualH : portVisualH);
         for (Object provider : providers) {
             if (provider == null) continue;
             int type = (Integer) XposedHelpers.callMethod(provider, "getType");
             if (top && (type == WindowInsets.Type.statusBars() || type == WindowInsets.Type.tappableElement())) {
                 XposedHelpers.callMethod(provider, "setInsetsSize", Insets.of(0, targetH, 0, 0));
                 if (params.height > 0 && params.height <= 140) params.height = visualH;
-                if (!reportedTop) {
+                if (innerDisp && !reportedTop) {
                     XposedBridge.log("FoldNav: top port=" + portHeight + "(vis=" + portVisualH
                             + ") land=" + landHeight + "(vis=" + landVisualH + ")");
+                    reportedTop = true;
+                } else if (outerDisp && !reportedOuterTop) {
+                    XposedBridge.log("FoldNav: outer top=" + outerHeight + "(vis=" + outerVisualH + ")");
+                    reportedOuterTop = true;
                 }
-                reportedTop = true;
             } else if (!top && type == WindowInsets.Type.navigationBars()) {
                 XposedHelpers.callMethod(provider, "setInsetsSize", Insets.NONE);
                 if (!reportedBottom) XposedBridge.log("FoldNav: bottom=0");

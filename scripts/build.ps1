@@ -141,6 +141,62 @@ for ($h = 48; $h -le 136; $h += 2) {
     Build-RroPreset "land" $h "local.foldnav.overlay.innerbar.land" 1101 $dimens "rro_land_${h}.apk"
 }
 
+function Build-OuterRroPreset([int]$h) {
+    $assetName = "rro_outer_${h}.apk"
+    $cachedApk = Join-Path $rroCache $assetName
+    $presetApk = "$build\assets\$assetName"
+    if (Test-Path $cachedApk) {
+        Copy-Item $cachedApk $presetApk -Force
+        return
+    }
+    $d = "$build\rro_work\outer_$h"
+    New-Item -ItemType Directory -Force -Path "$d\res\values-anydpi" | Out-Null
+    $manifest = @"
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="local.foldnav.overlay.outerbar"
+    android:versionCode="$h"
+    android:versionName="1.0-${h}px">
+    <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35"/>
+    <overlay
+        android:targetPackage="android"
+        android:isStatic="true"
+        android:priority="1090"/>
+    <application
+        android:label="FoldNavOverlay_outer"
+        android:hasCode="false"
+        android:extractNativeLibs="false"/>
+</manifest>
+"@
+    $dimens = @"
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="status_bar_height_default">${h}px</dimen>
+    <dimen name="status_bar_height_portrait">${h}px</dimen>
+</resources>
+"@
+    [System.IO.File]::WriteAllText("$d\AndroidManifest.xml", ($manifest -replace "`r`n", "`n"), $utf8NoBom)
+    [System.IO.File]::WriteAllText("$d\res\values-anydpi\dimens.xml", ($dimens -replace "`r`n", "`n"), $utf8NoBom)
+
+    & $Aapt2 compile --dir "$d\res" -o "$d\res.zip"
+    if ($LASTEXITCODE -ne 0) { throw "Outer RRO aapt2 compile failed for $h" }
+
+    & $Aapt2 link -I $AndroidJar --manifest "$d\AndroidManifest.xml" -o "$d\unaligned.apk" "$d\res.zip"
+    if ($LASTEXITCODE -ne 0) { throw "Outer RRO aapt2 link failed for $h" }
+
+    & $Zipalign -f -p 4 "$d\unaligned.apk" "$d\aligned.apk"
+    if ($LASTEXITCODE -ne 0) { throw "Outer RRO zipalign failed for $h" }
+
+    & $JavaExe -jar $ApkSignerJar sign --ks $Keystore --ks-key-alias $KeyAlias --ks-pass "pass:$StorePass" --key-pass "pass:$KeyPass" --out $cachedApk "$d\aligned.apk"
+    if ($LASTEXITCODE -ne 0) { throw "Outer RRO apksigner sign failed for $h" }
+    Remove-Item -Force "$cachedApk.idsig" -ErrorAction SilentlyContinue
+    Copy-Item $cachedApk $presetApk -Force
+}
+
+for ($h = 60; $h -le 120; $h += 2) {
+    Build-OuterRroPreset $h
+}
+
 Write-Host "[2/7] Compiling FoldNav resources..."
 & $Aapt2 compile --dir "$root\res" -o "$build\app\res.zip"
 if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }

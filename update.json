@@ -1,9 +1,9 @@
 {
-  "versionCode": 12,
-  "versionName": "1.2",
-  "tag": "v1.2",
-  "releaseUrl": "https://github.com/Lcmagi/FoldNav/releases/tag/v1.2",
-  "apkUrl": "https://github.com/Lcmagi/FoldNav/releases/download/v1.2/FoldNav-v1.2.apk",
-  "mirrorUrl": "https://hk.gh-proxy.com/https://github.com/Lcmagi/FoldNav/releases/download/v1.2/FoldNav-v1.2.apk",
-  "notes": "右上角新增设置齿轮菜单，整合主题设置（跟随系统/浅色/深色）、语言设置（跟随系统/简体中文/English）与大陆直连检查更新，主界面更精简。"
+  "versionCode": 13,
+  "versionName": "1.3",
+  "tag": "v1.3",
+  "releaseUrl": "https://github.com/Lcmagi/FoldNav/releases/tag/v1.3",
+  "apkUrl": "https://github.com/Lcmagi/FoldNav/releases/download/v1.3/FoldNav-v1.3.apk",
+  "mirrorUrl": "https://hk.gh-proxy.com/https://github.com/Lcmagi/FoldNav/releases/download/v1.3/FoldNav-v1.3.apk",
+  "notes": "1. 新增外屏状态栏借位收窄（88/76/64 px），保持外屏时间与居中挖孔/超级岛齐平，大幅收缩应用额头留白；2. 旋转建议改为独立开关，并在 system_server 内存接管折叠屏默认开关（纯新机免敲命令、零数据库残留）；3. 模块总开关关闭时联动卸载 KernelSU 高度模块并停用全部功能，新装全功能默认关闭且首次开启弹关键提示；4. ⚙ 设置新增「一键彻底还原原厂」，卸载前免指令一键清理模块与残留键值。"
 }

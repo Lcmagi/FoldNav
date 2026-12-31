@@ -16,6 +16,7 @@ import java.util.zip.ZipOutputStream;
 final class KsuModuleManager {
     static final String OVERLAY_PORT_PKG = "local.foldnav.overlay.innerbar";
     static final String OVERLAY_LAND_PKG = "local.foldnav.overlay.innerbar.land";
+    static final String OVERLAY_OUTER_PKG = "local.foldnav.overlay.outerbar";
     static final String MOD_ID = "foldnav_innerbar";
     static final String LEGACY_MOD_ID = "foldnav_innerbar_110";
 
@@ -23,6 +24,9 @@ final class KsuModuleManager {
     static final int MAX_PORT_HEIGHT = 136;
     static final int MIN_LAND_HEIGHT = 48;
     static final int MAX_LAND_HEIGHT = 136;
+    static final int MIN_OUTER_HEIGHT = 60;
+    static final int MAX_OUTER_HEIGHT = 120;
+    static final int DEFAULT_OUTER_HEIGHT = 76;
     static final int MIN_VISUAL_HEIGHT = 54;
     static final int STEP = 2;
 
@@ -32,14 +36,18 @@ final class KsuModuleManager {
         final boolean installed;
         final int configuredPort;
         final int configuredLand;
+        final boolean configuredOuterEnabled;
+        final int configuredOuter;
 
         State(boolean rootGranted, boolean ksuAvailable, boolean installed,
-              int configuredPort, int configuredLand) {
+              int configuredPort, int configuredLand, boolean configuredOuterEnabled, int configuredOuter) {
             this.rootGranted = rootGranted;
             this.ksuAvailable = ksuAvailable;
             this.installed = installed;
             this.configuredPort = configuredPort;
             this.configuredLand = configuredLand;
+            this.configuredOuterEnabled = configuredOuterEnabled;
+            this.configuredOuter = configuredOuter;
         }
     }
 
@@ -63,6 +71,12 @@ final class KsuModuleManager {
         int clamped = Math.max(MIN_LAND_HEIGHT, Math.min(MAX_LAND_HEIGHT, raw));
         int offset = clamped - MIN_LAND_HEIGHT;
         return MIN_LAND_HEIGHT + Math.round((float) offset / STEP) * STEP;
+    }
+
+    static int snapOuterHeight(int raw) {
+        int clamped = Math.max(MIN_OUTER_HEIGHT, Math.min(MAX_OUTER_HEIGHT, raw));
+        int offset = clamped - MIN_OUTER_HEIGHT;
+        return MIN_OUTER_HEIGHT + Math.round((float) offset / STEP) * STEP;
     }
 
     static int getActivePortRroHeight(Context context) {
@@ -90,14 +104,28 @@ final class KsuModuleManager {
         }
     }
 
+    static int getActiveOuterRroHeight(Context context) {
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(OVERLAY_OUTER_PKG, 0);
+            if (info == null) return -1;
+            long vc = info.getLongVersionCode();
+            if (vc >= 56L && vc <= 130L) return (int) vc;
+            return -1;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
     static State queryState() {
         String cmd = "if [ -x /data/adb/ksud ]; then echo KSU=1; else echo KSU=0; fi; "
-                + "INST=0; CFG_P=-1; CFG_L=-1; "
+                + "INST=0; CFG_P=-1; CFG_L=-1; CFG_OE=-1; CFG_O=-1; "
                 + "if [ -f /data/adb/foldnav_innerbar.conf ]; then "
                 + "  . /data/adb/foldnav_innerbar.conf 2>/dev/null; "
                 + "  [ \"$ENABLED\" = \"1\" ] && INST=1; "
                 + "  [ -n \"$HEIGHT\" ] && CFG_P=\"$HEIGHT\"; "
                 + "  [ -n \"$LAND_HEIGHT\" ] && CFG_L=\"$LAND_HEIGHT\"; "
+                + "  if [ \"$OUTER_ENABLED\" = \"1\" ]; then CFG_OE=1; elif [ \"$OUTER_ENABLED\" = \"0\" ]; then CFG_OE=0; fi; "
+                + "  [ -n \"$OUTER_HEIGHT\" ] && CFG_O=\"$OUTER_HEIGHT\"; "
                 + "fi; "
                 + "for d in /data/adb/modules_update/" + MOD_ID + " /data/adb/modules/" + MOD_ID
                 + " /data/adb/modules_update/" + LEGACY_MOD_ID + " /data/adb/modules/" + LEGACY_MOD_ID + "; do "
@@ -107,6 +135,8 @@ final class KsuModuleManager {
                 + "      . \"$d/config\" 2>/dev/null; "
                 + "      [ \"$CFG_P\" = \"-1\" ] && [ -n \"$HEIGHT\" ] && CFG_P=\"$HEIGHT\"; "
                 + "      [ \"$CFG_L\" = \"-1\" ] && [ -n \"$LAND_HEIGHT\" ] && CFG_L=\"$LAND_HEIGHT\"; "
+                + "      [ \"$CFG_OE\" = \"-1\" ] && [ \"$OUTER_ENABLED\" = \"1\" ] && CFG_OE=1; "
+                + "      [ \"$CFG_O\" = \"-1\" ] && [ -n \"$OUTER_HEIGHT\" ] && CFG_O=\"$OUTER_HEIGHT\"; "
                 + "    fi; "
                 + "    if [ \"$CFG_P\" = \"-1\" ]; then "
                 + "      VC=$(grep '^versionCode=' \"$d/module.prop\" 2>/dev/null | cut -d= -f2); "
@@ -115,27 +145,59 @@ final class KsuModuleManager {
                 + "    break; "
                 + "  fi; "
                 + "done; "
-                + "echo INST=$INST; echo CFG_P=$CFG_P; echo CFG_L=$CFG_L";
+                + "[ \"$CFG_OE\" = \"-1\" ] && CFG_OE=0; "
+                + "echo INST=$INST; echo CFG_P=$CFG_P; echo CFG_L=$CFG_L; echo CFG_OE=$CFG_OE; echo CFG_O=$CFG_O";
         ExecOut out = runSu(cmd, 10);
-        if (!out.ok) return new State(false, false, false, -1, -1);
-        boolean ksu = false, inst = false;
-        int cfgP = -1, cfgL = -1;
+        if (!out.ok) return new State(false, false, false, -1, -1, false, -1);
+        boolean ksu = false, inst = false, outerEn = false;
+        int cfgP = -1, cfgL = -1, cfgO = -1;
         for (String line : out.output.split("\n")) {
             line = line.trim();
             if ("KSU=1".equals(line)) ksu = true;
             else if ("INST=1".equals(line)) inst = true;
+            else if ("CFG_OE=1".equals(line)) outerEn = true;
             else if (line.startsWith("CFG_P=")) {
                 try { cfgP = Integer.parseInt(line.substring(6).trim()); } catch (NumberFormatException ignored) {}
             } else if (line.startsWith("CFG_L=")) {
                 try { cfgL = Integer.parseInt(line.substring(6).trim()); } catch (NumberFormatException ignored) {}
+            } else if (line.startsWith("CFG_O=")) {
+                try { cfgO = Integer.parseInt(line.substring(6).trim()); } catch (NumberFormatException ignored) {}
             }
         }
-        return new State(true, ksu, inst, cfgP, cfgL);
+        return new State(true, ksu, inst, cfgP, cfgL, outerEn, cfgO);
     }
 
-    static Result apply(Context context, boolean enable, int rawPort, int rawLand) {
+    static Result factoryRestore() {
+        String cmd = "KSUD=/data/adb/ksud; "
+                + "if [ -x \"$KSUD\" ]; then "
+                + "  \"$KSUD\" module uninstall " + MOD_ID + " >/dev/null 2>&1 || true; "
+                + "  \"$KSUD\" module uninstall " + LEGACY_MOD_ID + " >/dev/null 2>&1 || true; "
+                + "fi; "
+                + "rm -rf /data/adb/modules/" + MOD_ID + " /data/adb/modules_update/" + MOD_ID
+                + " /data/adb/modules/" + LEGACY_MOD_ID + " /data/adb/modules_update/" + LEGACY_MOD_ID
+                + " /data/adb/foldnav_innerbar.conf; "
+                + "N=0; while [ $N -lt 4 ] && grep -qE 'foldnav_rro|foldnav_innerbar' /proc/1/mounts 2>/dev/null; do "
+                + "  nsenter -m -t 1 -- umount -l /product/overlay 2>/dev/null || break; "
+                + "  N=$((N+1)); "
+                + "done; "
+                + "rm -rf /data/local/tmp/foldnav_rro_*; "
+                + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
+                + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
+                + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap; "
+                + "settings delete secure show_rotation_suggestions >/dev/null 2>&1 || true; "
+                + "echo RESTORE_OK";
+        ExecOut out = runSu(cmd, 25);
+        if (out.ok && out.output.contains("RESTORE_OK")) {
+            return new Result(true, "已清理全部模块与旋转建议残留键值，软重启或重启后完全恢复原厂");
+        }
+        return new Result(false, "还原失败，请检查 Root 授权：" + trimErr(out.output));
+    }
+
+    static Result apply(Context context, boolean enable, int rawPort, int rawLand,
+                        boolean outerEnable, int rawOuter) {
         int portH = snapPortHeight(rawPort);
         int landH = snapLandHeight(rawLand);
+        int outerH = snapOuterHeight(rawOuter);
         if (!enable) {
             String cmd = "KSUD=/data/adb/ksud; "
                     + "if [ -x \"$KSUD\" ]; then "
@@ -151,11 +213,12 @@ final class KsuModuleManager {
                     + "done; "
                     + "rm -rf /data/local/tmp/foldnav_rro_*; "
                     + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
-                    + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap; "
+                    + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
+                    + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap; "
                     + "echo UNINSTALL_OK";
             ExecOut out = runSu(cmd, 25);
             if (out.ok && out.output.contains("UNINSTALL_OK")) {
-                return new Result(true, "已关闭并卸载 KernelSU 全局模块，软重启或重启后恢复原厂 140 px");
+                return new Result(true, "已关闭并卸载 KernelSU 全局模块，软重启或重启后恢复原厂高度");
             }
             return new Result(false, "卸载失败，请检查 Root 授权：" + trimErr(out.output));
         }
@@ -163,7 +226,9 @@ final class KsuModuleManager {
         File cacheDir = context.getCacheDir();
         File stagedPortApk = new File(cacheDir, "FoldNavInnerBarOverlay.apk");
         File stagedLandApk = new File(cacheDir, "FoldNavInnerLandOverlay.apk");
+        File stagedOuterApk = new File(cacheDir, "FoldNavOuterBarOverlay.apk");
         File stagedZip = new File(cacheDir, "foldnav_ksu_module.zip");
+        byte[] outerBytes = null;
         try {
             byte[] portBytes = readAsset(context, "rro_port_" + portH + ".apk");
             byte[] landBytes = readAsset(context, "rro_land_" + landH + ".apk");
@@ -173,7 +238,13 @@ final class KsuModuleManager {
             try (FileOutputStream fos = new FileOutputStream(stagedLandApk)) {
                 fos.write(landBytes);
             }
-            buildKsuZip(stagedZip, portBytes, landBytes, portH, landH);
+            if (outerEnable) {
+                outerBytes = readAsset(context, "rro_outer_" + outerH + ".apk");
+                try (FileOutputStream fos = new FileOutputStream(stagedOuterApk)) {
+                    fos.write(outerBytes);
+                }
+            }
+            buildKsuZip(stagedZip, portBytes, landBytes, outerBytes, portH, landH, outerEnable, outerH);
         } catch (IOException e) {
             android.util.Log.w("FoldNavKSU", "extract failed: " + e);
             return new Result(false, "提取内置 RRO 资源失败：" + e.getMessage());
@@ -181,9 +252,16 @@ final class KsuModuleManager {
 
         String portPath = stagedPortApk.getAbsolutePath();
         String landPath = stagedLandApk.getAbsolutePath();
+        String outerPath = stagedOuterApk.getAbsolutePath();
         String zipPath = stagedZip.getAbsolutePath();
-        String liveDir = "/data/local/tmp/foldnav_rro_p" + portH + "_l" + landH + "_"
-                + System.currentTimeMillis();
+        String liveDir = "/data/local/tmp/foldnav_rro_p" + portH + "_l" + landH
+                + (outerEnable ? ("_o" + outerH) : "") + "_" + System.currentTimeMillis();
+        String outerCopyCmd = outerEnable
+                ? ("cp -f '" + outerPath + "' '" + liveDir + "/FoldNavOuterBarOverlay.apk'; "
+                   + "chown 0:0 '" + liveDir + "/FoldNavOuterBarOverlay.apk'; "
+                   + "chmod 644 '" + liveDir + "/FoldNavOuterBarOverlay.apk'; "
+                   + "chcon u:object_r:system_file:s0 '" + liveDir + "/FoldNavOuterBarOverlay.apk' 2>/dev/null || true; ")
+                : "";
         String cmd = "set -e; "
                 + "KSUD=/data/adb/ksud; "
                 + "if [ ! -x \"$KSUD\" ]; then echo NO_KSUD; exit 2; fi; "
@@ -191,7 +269,9 @@ final class KsuModuleManager {
                 + "cp -f '" + zipPath + "' /data/local/tmp/foldnav_ksu_install.zip; "
                 + "\"$KSUD\" module install /data/local/tmp/foldnav_ksu_install.zip; "
                 + "rm -f /data/local/tmp/foldnav_ksu_install.zip; "
-                + "printf 'ENABLED=1\\nHEIGHT=" + portH + "\\nLAND_HEIGHT=" + landH + "\\n' > /data/adb/foldnav_innerbar.conf; "
+                + "printf 'ENABLED=1\\nHEIGHT=" + portH + "\\nLAND_HEIGHT=" + landH
+                + "\\nOUTER_ENABLED=" + (outerEnable ? 1 : 0) + "\\nOUTER_HEIGHT=" + outerH
+                + "\\n' > /data/adb/foldnav_innerbar.conf; "
                 + "chmod 644 /data/adb/foldnav_innerbar.conf; "
                 + "N=0; while [ $N -lt 4 ] && grep -qE 'foldnav_rro|foldnav_innerbar' /proc/1/mounts 2>/dev/null; do "
                 + "  nsenter -m -t 1 -- umount -l /product/overlay 2>/dev/null || break; "
@@ -204,8 +284,10 @@ final class KsuModuleManager {
                 + "chmod 755 '" + liveDir + "'; "
                 + "chmod 644 '" + liveDir + "/FoldNavInnerBarOverlay.apk' '" + liveDir + "/FoldNavInnerLandOverlay.apk'; "
                 + "chcon u:object_r:system_file:s0 '" + liveDir + "' '" + liveDir + "/FoldNavInnerBarOverlay.apk' '" + liveDir + "/FoldNavInnerLandOverlay.apk' 2>/dev/null || true; "
+                + outerCopyCmd
                 + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
-                + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap; "
+                + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
+                + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap; "
                 + "nsenter -m -t 1 -- mount -t overlay overlay -o 'ro,lowerdir=" + liveDir + ":/product/overlay' /product/overlay; "
                 + "for old in /data/local/tmp/foldnav_rro_*; do [ \"$old\" = '" + liveDir + "' ] || rm -rf \"$old\" 2>/dev/null || true; done; "
                 + "echo INSTALL_OK";
@@ -213,9 +295,11 @@ final class KsuModuleManager {
         ExecOut out = runSu(cmd, 30);
         stagedPortApk.delete();
         stagedLandApk.delete();
+        stagedOuterApk.delete();
         stagedZip.delete();
         if (out.ok && out.output.contains("INSTALL_OK")) {
-            return new Result(true, "已部署 KernelSU 模块（竖 " + portH + " / 横 " + landH + " px），软重启后全局生效");
+            String summary = "竖 " + portH + " / 横 " + landH + (outerEnable ? (" / 外 " + outerH) : "") + " px";
+            return new Result(true, "已部署 KernelSU 模块（" + summary + "），软重启后全局生效");
         }
         if (out.output.contains("NO_KSUD")) {
             return new Result(false, "未检测到 KernelSU（/data/adb/ksud 不存在）");
@@ -230,50 +314,57 @@ final class KsuModuleManager {
         }
     }
 
-    private static void buildKsuZip(File outZip, byte[] portBytes, byte[] landBytes,
-                                    int portH, int landH) throws IOException {
+    private static void buildKsuZip(File outZip, byte[] portBytes, byte[] landBytes, byte[] outerBytes,
+                                    int portH, int landH, boolean outerEnable, int outerH) throws IOException {
         int vc = portH * 1000 + landH;
         String moduleProp = "id=" + MOD_ID + "\n"
-                + "name=FoldNav 全局内屏状态栏高度 (RRO)\n"
-                + "version=v1.0-p" + portH + "-l" + landH + "\n"
+                + "name=FoldNav 全局状态栏高度 (RRO)\n"
+                + "version=v1.3-p" + portH + "-l" + landH + (outerEnable ? ("-o" + outerH) : "") + "\n"
                 + "versionCode=" + vc + "\n"
                 + "author=Lcmagi\n"
-                + "description=Managed by FoldNav app. Inner-screen-only (sw550dp) dual static RROs: portrait="
-                + portH + "px, landscape=" + landH + "px via post-fs-data overlayfs (no metamodule needed). Outer screen (126px) and cutouts remain untouched.\n";
+                + "description=Managed by FoldNav app. Static RROs: inner portrait=" + portH
+                + "px, inner landscape=" + landH + "px"
+                + (outerEnable ? (", outer=" + outerH + "px") : ", outer=stock(126px)")
+                + " via post-fs-data overlayfs (no metamodule needed). Hardware cutouts untouched.\n";
 
-        String config = "ENABLED=1\nHEIGHT=" + portH + "\nLAND_HEIGHT=" + landH + "\n";
+        String config = "ENABLED=1\nHEIGHT=" + portH + "\nLAND_HEIGHT=" + landH
+                + "\nOUTER_ENABLED=" + (outerEnable ? 1 : 0) + "\nOUTER_HEIGHT=" + outerH + "\n";
 
-        String customize = "chown 0:0 \"$MODPATH/overlay\" \"$MODPATH/overlay/FoldNavInnerBarOverlay.apk\" \"$MODPATH/overlay/FoldNavInnerLandOverlay.apk\"\n"
+        String customize = "chown 0:0 \"$MODPATH/overlay\" \"$MODPATH/overlay/\"*.apk 2>/dev/null || true\n"
                 + "chmod 755 \"$MODPATH/overlay\" \"$MODPATH/post-fs-data.sh\" \"$MODPATH/uninstall.sh\" \"$MODPATH/action.sh\" 2>/dev/null || true\n"
-                + "chmod 644 \"$MODPATH/overlay/FoldNavInnerBarOverlay.apk\" \"$MODPATH/overlay/FoldNavInnerLandOverlay.apk\"\n"
-                + "chcon u:object_r:system_file:s0 \"$MODPATH/overlay\" \"$MODPATH/overlay/FoldNavInnerBarOverlay.apk\" \"$MODPATH/overlay/FoldNavInnerLandOverlay.apk\" 2>/dev/null || true\n"
-                + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap\n"
-                + "ui_print \"- Installed FoldNav Inner StatusBar RRO: portrait=" + portH + "px, landscape=" + landH + "px (sw550dp only)\"\n"
-                + "ui_print \"- Outer screen (126px) and display cutouts remain untouched\"\n";
+                + "chmod 644 \"$MODPATH/overlay/\"*.apk 2>/dev/null || true\n"
+                + "chcon u:object_r:system_file:s0 \"$MODPATH/overlay\" \"$MODPATH/overlay/\"*.apk 2>/dev/null || true\n"
+                + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
+                + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
+                + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap\n"
+                + "ui_print \"- Installed FoldNav StatusBar RRO: inner P=" + portH + "px L=" + landH + "px"
+                + (outerEnable ? (" outer=" + outerH + "px") : " outer=stock") + "\"\n";
 
         String postFsData = "#!/system/bin/sh\n"
                 + "MODDIR=\"${0%/*}\"\n"
                 + "LAYER=\"$MODDIR/overlay\"\n"
-                + "APK1=\"$LAYER/FoldNavInnerBarOverlay.apk\"\n"
-                + "APK2=\"$LAYER/FoldNavInnerLandOverlay.apk\"\n"
-                + "[ -f \"$APK1\" ] || exit 0\n"
+                + "[ -f \"$LAYER/FoldNavInnerBarOverlay.apk\" ] || exit 0\n"
                 + "[ -d /product/overlay ] || exit 0\n"
                 + "grep -q \"$LAYER\" /proc/mounts && exit 0\n"
-                + "chown 0:0 \"$LAYER\" \"$APK1\" \"$APK2\" 2>/dev/null\n"
+                + "chown 0:0 \"$LAYER\" \"$LAYER/\"*.apk 2>/dev/null\n"
                 + "chmod 755 \"$LAYER\" 2>/dev/null\n"
-                + "chmod 644 \"$APK1\" \"$APK2\" 2>/dev/null\n"
-                + "chcon u:object_r:system_file:s0 \"$LAYER\" \"$APK1\" \"$APK2\" 2>/dev/null\n"
+                + "chmod 644 \"$LAYER/\"*.apk 2>/dev/null\n"
+                + "chcon u:object_r:system_file:s0 \"$LAYER\" \"$LAYER/\"*.apk 2>/dev/null\n"
                 + "CUR=$(cat \"$MODDIR/config\" 2>/dev/null)\n"
                 + "PREV=$(cat \"$MODDIR/.applied_config\" 2>/dev/null)\n"
                 + "if [ \"$CUR\" != \"$PREV\" ]; then\n"
-                + "  rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap\n"
+                + "  rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
+                + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
+                + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap\n"
                 + "  printf '%s\\n' \"$CUR\" > \"$MODDIR/.applied_config\" 2>/dev/null\n"
                 + "fi\n"
                 + "mount -t overlay overlay -o \"ro,lowerdir=$LAYER:/product/overlay\" /product/overlay 2>/dev/null || true\n"
                 + "exit 0\n";
 
         String uninstall = "#!/system/bin/sh\n"
-                + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap\n"
+                + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
+                + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
+                + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap\n"
                 + "rm -f /data/adb/foldnav_innerbar.conf\n";
 
         String action = "#!/system/bin/sh\n"
@@ -282,9 +373,6 @@ final class KsuModuleManager {
                 + "cat \"$MODDIR/config\" 2>/dev/null\n"
                 + "echo \"=== /product/overlay mounts ===\"\n"
                 + "grep /product/overlay /proc/mounts\n"
-                + "echo \"=== overlay status ===\"\n"
-                + "cmd overlay dump " + OVERLAY_PORT_PKG + " 2>&1 | head -n 10\n"
-                + "cmd overlay dump " + OVERLAY_LAND_PKG + " 2>&1 | head -n 10\n"
                 + "echo \"=== active status_bar_height ===\"\n"
                 + "cmd overlay lookup android android:dimen/status_bar_height_portrait 2>&1\n"
                 + "cmd overlay lookup android android:dimen/status_bar_height_landscape 2>&1\n";
@@ -299,6 +387,9 @@ final class KsuModuleManager {
             addTextEntry(zos, "action.sh", action);
             addBinaryEntry(zos, "overlay/FoldNavInnerBarOverlay.apk", portBytes);
             addBinaryEntry(zos, "overlay/FoldNavInnerLandOverlay.apk", landBytes);
+            if (outerEnable && outerBytes != null) {
+                addBinaryEntry(zos, "overlay/FoldNavOuterBarOverlay.apk", outerBytes);
+            }
         }
     }
 

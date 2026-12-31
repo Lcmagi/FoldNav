@@ -18,12 +18,16 @@ public final class ConfigProvider extends ContentProvider {
         }
         SharedPreferences prefs = settings(getContext());
         Bundle result = new Bundle();
-        result.putBoolean("enabled", prefs.getBoolean("enabled", true));
-        result.putBoolean("hide", prefs.getBoolean("hide", true));
-        result.putBoolean("clear", prefs.getBoolean("clear", true));
-        int rotationMode = prefs.contains("rotationMode")
-                ? prefs.getInt("rotationMode", 1)
-                : (prefs.contains("rotation") ? (prefs.getBoolean("rotation", true) ? 1 : 0) : 1);
+        result.putBoolean("enabled", prefs.getBoolean("enabled", false));
+        result.putBoolean("hide", prefs.getBoolean("hide", false));
+        result.putBoolean("clear", prefs.getBoolean("clear", false));
+        boolean rotEnabled = prefs.contains("rotationEnabled")
+                ? prefs.getBoolean("rotationEnabled", false)
+                : (prefs.contains("rotationMode") && prefs.getInt("rotationMode", 0) != 0);
+        int rotScope = prefs.contains("rotationScope")
+                ? prefs.getInt("rotationScope", 1)
+                : (prefs.getInt("rotationMode", 1) == 2 ? 2 : 1);
+        int rotationMode = rotEnabled ? rotScope : 0;
         result.putInt("rotationMode", rotationMode);
         result.putBoolean("rotation", rotationMode != 0);
         result.putBoolean("compact", prefs.getBoolean("experimentalLayout", false));

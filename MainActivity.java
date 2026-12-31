@@ -73,6 +73,7 @@ public final class MainActivity extends Activity {
             new Tier("极致", "Extreme", null, null, "极限压缩 · 偶需切向重开", "Maximum space · Minimal gap", 80, 56, 18, 10)
     };
     private static final int DEFAULT_TIER_INDEX = 1; // Compact (96 / 76)
+    private static final int[] OUTER_PRESETS = {88, 76, 64};
 
     private boolean dark;
     private boolean enMode;
@@ -89,33 +90,38 @@ public final class MainActivity extends Activity {
     private TextView chipTop, chipBottom, chipRro, chipScreen;
     private TextView rotationHint, ksuDesc, layoutDesc, layoutLockBadge;
 
-    private LinearLayout ksuRow, layoutRow, tierSection, advToggleRow, advPanel;
-    private Switch ksuSwitch, layoutSwitch;
-    private TextView tierSummaryHint, advToggleLabel, advCustomBadge, advChevron;
+    private LinearLayout ksuRow, layoutRow, tierSection, outerSection, outerPresetRow, advToggleRow, advPanel;
+    private LinearLayout rotationSection, rotationScopeTrack, hideRow, clearRow, topCardBox;
+    private Switch masterSwitch, rotationSwitch, hideSwitch, clearSwitch, ksuSwitch, layoutSwitch, outerSwitch;
+    private TextView tierSummaryHint, outerDesc, advToggleLabel, advCustomBadge, advChevron;
 
     private final LinearLayout[] tierCards = new LinearLayout[TIERS.length];
     private final TextView[] tierTitles = new TextView[TIERS.length];
     private final TextView[] tierTags = new TextView[TIERS.length];
     private final TextView[] tierMetrics = new TextView[TIERS.length];
     private final TextView[] tierDescs = new TextView[TIERS.length];
+    private final TextView[] outerPresetViews = new TextView[OUTER_PRESETS.length];
 
     private TextView portHBadge, landHBadge, portPadBadge, landPadBadge;
     private SeekBar portHSlider, landHSlider, portPadSlider, landPadSlider;
 
-    private final TextView[] segmentViews = new TextView[3];
-    private final int[] segmentModes = {1, 0, 2};
+    private final TextView[] scopeViews = new TextView[2];
+    private final int[] scopeModes = {1, 2};
     private ImageButton settingsBtn, powerBtn;
     private PopupWindow powerPopup;
     private Dialog activeDialog;
     private TextView settingsUpdateBadge, settingsUpdateSub;
     private boolean checkingUpdate;
 
-    private int currentRotationMode = 1;
     private int activePortRro = -1;
     private int activeLandRro = -1;
+    private int activeOuterRro = -1;
     private int lastPortraitCutoutTop = -1;
+    private int lastOuterCutoutTop = -1;
     private int ksuConfiguredPort = -1;
     private int ksuConfiguredLand = -1;
+    private boolean ksuConfiguredOuterEnabled;
+    private int ksuConfiguredOuter = -1;
     private boolean ksuModuleInstalled;
     private boolean ksuBusy;
     private boolean advExpanded;
@@ -128,6 +134,7 @@ public final class MainActivity extends Activity {
                     runOnUiThread(() -> {
                         activePortRro = KsuModuleManager.getActivePortRroHeight(this);
                         activeLandRro = KsuModuleManager.getActiveLandRroHeight(this);
+                        activeOuterRro = KsuModuleManager.getActiveOuterRroHeight(this);
                         refresh();
                         if (scroll != null) scroll.requestApplyInsets();
                     });
@@ -319,7 +326,165 @@ public final class MainActivity extends Activity {
         return btn;
     }
 
-    private void addToggleRow(LinearLayout parent, String title, String desc, String key, boolean initial) {
+    private void showFeatureConfirmDialog(String title, String message, String confirmText,
+                                          boolean danger, Runnable onConfirm, Runnable onCancel) {
+        if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setCancelable(true);
+        final boolean[] handled = {false};
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundRect(cardBg, 26, cardStroke, 1));
+        box.setPadding(dp(24), dp(22), dp(24), dp(20));
+
+        box.addView(text(title, 18f, danger ? dangerInk : ink, true));
+        TextView body = text(message, 13.5f, secondary, false);
+        body.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.topMargin = dp(10);
+        box.addView(body, blp);
+
+        LinearLayout btnBar = new LinearLayout(this);
+        btnBar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, -2);
+        barLp.topMargin = dp(20);
+
+        TextView cancelBtn = text(tr("取消", "Cancel"), 14.5f, ink, true);
+        cancelBtn.setGravity(Gravity.CENTER);
+        cancelBtn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor),
+                roundRect(pillBg, 999, 0, 0),
+                roundRect(0xffffffff, 999, 0, 0)));
+        cancelBtn.setClickable(true);
+        cancelBtn.setFocusable(true);
+        cancelBtn.setOnClickListener(v -> {
+            handled[0] = true;
+            dialog.dismiss();
+            if (onCancel != null) onCancel.run();
+        });
+
+        TextView okBtn = text(confirmText, 14.5f, danger ? 0xffffffff : onAccent, true);
+        okBtn.setGravity(Gravity.CENTER);
+        okBtn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(0x33ffffff),
+                roundRect(danger ? dangerInk : accent, 999, 0, 0),
+                roundRect(0xffffffff, 999, 0, 0)));
+        okBtn.setClickable(true);
+        okBtn.setFocusable(true);
+        okBtn.setOnClickListener(v -> {
+            handled[0] = true;
+            dialog.dismiss();
+            if (onConfirm != null) onConfirm.run();
+        });
+
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        cancelLp.rightMargin = dp(10);
+        btnBar.addView(cancelBtn, cancelLp);
+        btnBar.addView(okBtn, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        box.addView(btnBar, barLp);
+
+        dialog.setOnCancelListener(d -> {
+            if (!handled[0] && onCancel != null) onCancel.run();
+        });
+        dialog.setContentView(box);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.min(dp(356), getResources().getDisplayMetrics().widthPixels - dp(40));
+            win.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+            win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            win.setDimAmount(0.45f);
+        }
+        activeDialog = dialog;
+        dialog.show();
+    }
+
+    private void addMasterToggleRow(LinearLayout parent) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(20), dp(14), dp(18), dp(14));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 16, 0, 0)));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = text(tr("启用 FoldNav", "Enable FoldNav"), 15.5f, ink, true);
+        TextView d = text(tr("模块总开关，关闭将一并停用全部功能（含 KernelSU 高度模块）",
+                "Master switch; turning off disables all features including KernelSU RRO"), 12.5f, secondary, false);
+        d.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+        dlp.topMargin = dp(2);
+        texts.addView(t);
+        texts.addView(d, dlp);
+
+        masterSwitch = modernSwitch(isMasterEnabled());
+        masterSwitch.setOnCheckedChangeListener((view, checked) -> {
+            if (suppressEvents) return;
+            if (checked) {
+                if (!prefs.getBoolean("hint_master_shown", false)) {
+                    showFeatureConfirmDialog(
+                            tr("开启 FoldNav", "Enable FoldNav"),
+                            tr("1. 请先在 LSPosed 中勾选「系统界面（com.android.systemui）」与「系统框架（android）」；\n"
+                               + "2. 所有子功能默认关闭，请按需逐项开启；\n"
+                               + "3. 以后关闭此总开关会自动停用全部功能并卸载 KernelSU 全局高度模块，卸载本应用前建议先关闭总开关。",
+                               "1. Enable SystemUI and System Framework (android) in LSPosed.\n"
+                               + "2. All features default to OFF; enable only what you need.\n"
+                               + "3. Turning off this master switch also uninstalls the KernelSU RRO module cleanly."),
+                            tr("知道了，开启", "Enable"), false,
+                            () -> {
+                                save(prefs.edit().putBoolean("hint_master_shown", true).putBoolean("enabled", true));
+                                syncControlsFromState();
+                                scroll.requestApplyInsets();
+                            },
+                            () -> {
+                                suppressEvents = true;
+                                masterSwitch.setChecked(false);
+                                suppressEvents = false;
+                            });
+                } else {
+                    save(prefs.edit().putBoolean("enabled", true));
+                    syncControlsFromState();
+                    scroll.requestApplyInsets();
+                }
+            } else {
+                boolean hasKsu = isKsuDesired() || ksuModuleInstalled
+                        || activePortRro > 0 || activeLandRro > 0 || activeOuterRro > 0;
+                if (hasKsu) {
+                    showFeatureConfirmDialog(
+                            tr("关闭 FoldNav 全部功能", "Disable All FoldNav Features"),
+                            tr("关闭总开关将同时卸载已部署的 KernelSU 全局状态栏高度模块，并停用旋转建议、手势导航与状态栏布局调整。\n\n软重启 Android 后将完全恢复系统原厂状态。",
+                               "Turning off the master switch will also uninstall the KernelSU global status bar RRO module and disable all hooks.\n\nSoft reboot Android to fully restore stock."),
+                            tr("确认全部关闭", "Disable All"), true,
+                            () -> disableAllAndUninstallKsu(),
+                            () -> {
+                                suppressEvents = true;
+                                masterSwitch.setChecked(true);
+                                suppressEvents = false;
+                            });
+                } else {
+                    save(prefs.edit().putBoolean("enabled", false));
+                    syncControlsFromState();
+                    scroll.requestApplyInsets();
+                }
+            }
+        });
+        row.setOnClickListener(v -> {
+            if (!ksuBusy) masterSwitch.toggle();
+        });
+
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        textLp.rightMargin = dp(14);
+        row.addView(texts, textLp);
+        row.addView(masterSwitch, new LinearLayout.LayoutParams(-2, -2));
+        parent.addView(row, -1, -2);
+    }
+
+    private LinearLayout addChildToggleRow(LinearLayout parent, String title, String desc, String key, boolean isHide) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -339,18 +504,28 @@ public final class MainActivity extends Activity {
         texts.addView(t);
         texts.addView(d, dlp);
 
-        Switch toggle = modernSwitch(prefs.getBoolean(key, initial));
+        Switch toggle = modernSwitch(prefs.getBoolean(key, false));
         toggle.setOnCheckedChangeListener((view, checked) -> {
+            if (suppressEvents) return;
+            if (!isMasterEnabled()) {
+                suppressEvents = true;
+                toggle.setChecked(false);
+                suppressEvents = false;
+                return;
+            }
             save(prefs.edit().putBoolean(key, checked));
-            if ("enabled".equals(key)) scroll.requestApplyInsets();
         });
-        row.setOnClickListener(v -> toggle.toggle());
+        row.setOnClickListener(v -> {
+            if (isMasterEnabled() && toggle.isEnabled()) toggle.toggle();
+        });
+        if (isHide) hideSwitch = toggle; else clearSwitch = toggle;
 
         LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, -2, 1f);
         textLp.rightMargin = dp(14);
         row.addView(texts, textLp);
         row.addView(toggle, new LinearLayout.LayoutParams(-2, -2));
         parent.addView(row, -1, -2);
+        return row;
     }
 
     private void addKsuModuleRow(LinearLayout parent) {
@@ -373,14 +548,43 @@ public final class MainActivity extends Activity {
         texts.addView(t);
         texts.addView(ksuDesc, dlp);
 
-        boolean initialKsu = prefs.getBoolean("ksuEnabled", activePortRro > 0);
+        boolean initialKsu = isKsuDesired();
         ksuSwitch = modernSwitch(initialKsu);
         ksuSwitch.setOnCheckedChangeListener((view, checked) -> {
             if (suppressEvents) return;
-            applyKsuAsync(checked, getSelectedPortHeight(), getSelectedLandHeight(), true);
+            if (!isMasterEnabled()) {
+                suppressEvents = true;
+                ksuSwitch.setChecked(false);
+                suppressEvents = false;
+                return;
+            }
+            if (checked && !prefs.getBoolean("hint_ksu_shown", false)) {
+                showFeatureConfirmDialog(
+                        tr("启用全局状态栏高度模块", "Enable Global Status Bar RRO"),
+                        tr("1. 将通过 Root 部署内置 KernelSU 静态 RRO 模块，需软重启 Android 后对所有应用生效；\n"
+                           + "2. 不修改实体系统分区，临时 Root 硬重启后自动无残留恢复原厂；\n"
+                           + "3. 卸载 FoldNav 前请先关闭总开关或本开关以清理模块。",
+                           "1. Deploys bundled KernelSU static RROs via Root; soft reboot Android to apply globally.\n"
+                           + "2. Never writes system partitions; temporary root hard reboot cleanly restores stock.\n"
+                           + "3. Turn off the master switch or this toggle before uninstalling FoldNav."),
+                        tr("知道了，部署", "Deploy"), false,
+                        () -> {
+                            prefs.edit().putBoolean("hint_ksu_shown", true).apply();
+                            applyKsuAsync(true, getSelectedPortHeight(), getSelectedLandHeight(),
+                                    getSelectedOuterEnabled(), getSelectedOuterHeight(), true, false);
+                        },
+                        () -> {
+                            suppressEvents = true;
+                            ksuSwitch.setChecked(false);
+                            suppressEvents = false;
+                        });
+                return;
+            }
+            applyKsuAsync(checked, getSelectedPortHeight(), getSelectedLandHeight(),
+                    getSelectedOuterEnabled(), getSelectedOuterHeight(), true, false);
         });
         ksuRow.setOnClickListener(v -> {
-            if (!ksuBusy && ksuSwitch.isEnabled()) ksuSwitch.toggle();
+            if (!ksuBusy && isMasterEnabled() && ksuSwitch.isEnabled()) ksuSwitch.toggle();
         });
 
         LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, -2, 1f);
@@ -519,6 +723,122 @@ public final class MainActivity extends Activity {
         tierSection.addView(tierSummaryHint, shlp);
 
         parent.addView(tierSection, -1, -2);
+    }
+
+    private void addOuterScreenSection(LinearLayout parent) {
+        outerSection = new LinearLayout(this);
+        outerSection.setOrientation(LinearLayout.VERTICAL);
+        outerSection.setPadding(dp(20), dp(14), dp(18), dp(14));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        topRow.setClickable(true);
+        topRow.setFocusable(true);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout titleLine = new LinearLayout(this);
+        titleLine.setOrientation(LinearLayout.HORIZONTAL);
+        titleLine.setGravity(Gravity.CENTER_VERTICAL);
+        titleLine.addView(text(tr("外屏状态栏收窄", "Cover Screen Compact"), 15f, ink, true));
+        TextView expBadge = chip(tr("实验", "Beta"), accentContainer, accent);
+        expBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        expBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(-2, -2);
+        elp.leftMargin = dp(8);
+        titleLine.addView(expBadge, elp);
+
+        outerDesc = text("", 12.5f, secondary, false);
+        outerDesc.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+        dlp.topMargin = dp(3);
+        texts.addView(titleLine);
+        texts.addView(outerDesc, dlp);
+
+        outerSwitch = modernSwitch(getSelectedOuterEnabled());
+        outerSwitch.setOnCheckedChangeListener((view, checked) -> {
+            if (suppressEvents) return;
+            if (!isMasterEnabled() || !isKsuDesired()) {
+                suppressEvents = true;
+                outerSwitch.setChecked(false);
+                suppressEvents = false;
+                return;
+            }
+            if (checked && !prefs.getBoolean("hint_outer_shown", false)) {
+                showFeatureConfirmDialog(
+                        tr("启用外屏借位收窄（实验）", "Enable Cover Borrow Mode (Beta)"),
+                        tr("采用借位模式收回外屏应用额头留白（默认 76 px，收回 50 px），同时保持状态栏文字与居中挖孔、超级岛齐平。\n\n极少数顶栏极窄的应用可能贴近挖孔下沿，随时可切回「88 px 稳妥」或关闭并软重启还原。",
+                           "Uses borrow mode to reclaim cover-screen app forehead space (76 px default, -50 px) while keeping status text & Super Island aligned to the center camera.\n\nYou can switch to 88 px Safe or disable anytime."),
+                        tr("知道了，开启", "Enable"), false,
+                        () -> {
+                            int outerH = getSelectedOuterHeight();
+                            save(prefs.edit().putBoolean("hint_outer_shown", true).putBoolean("outerEnabled", true));
+                            applyKsuAsync(true, getSelectedPortHeight(), getSelectedLandHeight(),
+                                    true, outerH, false, true,
+                                    getSelectedPortHeight(), getSelectedLandHeight(),
+                                    getSelectedPortPad(), getSelectedLandPad(), false, outerH);
+                        },
+                        () -> {
+                            suppressEvents = true;
+                            outerSwitch.setChecked(false);
+                            suppressEvents = false;
+                        });
+                return;
+            }
+            boolean prevOuterEn = !checked;
+            int outerH = getSelectedOuterHeight();
+            save(prefs.edit().putBoolean("outerEnabled", checked));
+            applyKsuAsync(true, getSelectedPortHeight(), getSelectedLandHeight(),
+                    checked, outerH, false, true,
+                    getSelectedPortHeight(), getSelectedLandHeight(),
+                    getSelectedPortPad(), getSelectedLandPad(), prevOuterEn, outerH);
+        });
+        topRow.setOnClickListener(v -> {
+            if (!ksuBusy && outerSwitch.isEnabled()) outerSwitch.toggle();
+        });
+
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
+        tlp.rightMargin = dp(14);
+        topRow.addView(texts, tlp);
+        topRow.addView(outerSwitch, new LinearLayout.LayoutParams(-2, -2));
+        outerSection.addView(topRow, -1, -2);
+
+        outerPresetRow = new LinearLayout(this);
+        outerPresetRow.setOrientation(LinearLayout.HORIZONTAL);
+        outerPresetRow.setBackground(roundRect(pillBg, 14, 0, 0));
+        outerPresetRow.setPadding(dp(4), dp(4), dp(4), dp(4));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, -2);
+        plp.topMargin = dp(10);
+        plp.rightMargin = dp(2);
+
+        String[] outerLabels = enMode
+                ? new String[]{"88 px Safe", "76 px Rec", "64 px Max"}
+                : new String[]{"88 px 稳妥", "76 px 推荐", "64 px 极致"};
+        for (int i = 0; i < OUTER_PRESETS.length; i++) {
+            final int h = OUTER_PRESETS[i];
+            TextView seg = text(outerLabels[i], 13f, secondary, true);
+            seg.setGravity(Gravity.CENTER);
+            seg.setMinHeight(dp(34));
+            seg.setClickable(true);
+            seg.setFocusable(true);
+            seg.setOnClickListener(v -> selectOuterHeight(h));
+            outerPresetViews[i] = seg;
+            outerPresetRow.addView(seg, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        outerSection.addView(outerPresetRow, plp);
+        parent.addView(outerSection, -1, -2);
+    }
+
+    private void selectOuterHeight(int targetOuter) {
+        if (ksuBusy || !isKsuDesired() || !getSelectedOuterEnabled()) return;
+        int prevOuter = getSelectedOuterHeight();
+        if (prevOuter == targetOuter && ksuConfiguredOuterEnabled && ksuConfiguredOuter == targetOuter) return;
+        save(prefs.edit().putInt("outerHeight", targetOuter));
+        applyKsuAsync(true, getSelectedPortHeight(), getSelectedLandHeight(),
+                true, targetOuter, false, false,
+                getSelectedPortHeight(), getSelectedLandHeight(),
+                getSelectedPortPad(), getSelectedLandPad(), true, prevOuter);
     }
 
     private void addAdvancedDrawer(LinearLayout parent) {
@@ -674,59 +994,135 @@ public final class MainActivity extends Activity {
         return bar;
     }
 
-    private void addRotationSegmented(LinearLayout parent) {
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(20), dp(14), dp(20), dp(16));
+    private boolean isMasterEnabled() {
+        return prefs.getBoolean("enabled", false);
+    }
 
-        wrap.addView(text(tr("系统旋转建议", "Rotation Suggestion"), 15.5f, ink, true));
+    private boolean isRotationEnabled() {
+        if (prefs.contains("rotationEnabled")) return prefs.getBoolean("rotationEnabled", false);
+        return prefs.contains("rotationMode") && prefs.getInt("rotationMode", 0) != 0;
+    }
 
-        currentRotationMode = prefs.contains("rotationMode")
-                ? prefs.getInt("rotationMode", 1)
-                : (prefs.contains("rotation") ? (prefs.getBoolean("rotation", true) ? 1 : 0) : 1);
+    private int getRotationScope() {
+        if (prefs.contains("rotationScope")) return prefs.getInt("rotationScope", 1);
+        return prefs.getInt("rotationMode", 1) == 2 ? 2 : 1;
+    }
 
-        LinearLayout track = new LinearLayout(this);
-        track.setOrientation(LinearLayout.HORIZONTAL);
-        track.setBackground(roundRect(pillBg, 14, 0, 0));
-        track.setPadding(dp(4), dp(4), dp(4), dp(4));
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
-        tlp.topMargin = dp(10);
+    private void addRotationSection(LinearLayout parent) {
+        rotationSection = new LinearLayout(this);
+        rotationSection.setOrientation(LinearLayout.VERTICAL);
+        rotationSection.setPadding(dp(20), dp(14), dp(18), dp(14));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        topRow.setClickable(true);
+        topRow.setFocusable(true);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(text(tr("系统旋转建议", "Rotation Suggestion"), 15.5f, ink, true));
+        rotationHint = text("", 12.5f, secondary, false);
+        rotationHint.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+        hlp.topMargin = dp(2);
+        texts.addView(rotationHint, hlp);
+
+        rotationSwitch = modernSwitch(isRotationEnabled());
+        rotationSwitch.setOnCheckedChangeListener((view, checked) -> {
+            if (suppressEvents) return;
+            if (!isMasterEnabled()) {
+                suppressEvents = true;
+                rotationSwitch.setChecked(false);
+                suppressEvents = false;
+                return;
+            }
+            if (checked && !prefs.getBoolean("hint_rotation_shown", false)) {
+                showFeatureConfirmDialog(
+                        tr("旋转建议前置提醒", "Rotation Suggestion Prerequisite"),
+                        tr("1. 请前往「系统设置 → 桌面 → 系统导航方式」，关闭系统自带的「隐藏手势提示线」（保持系统侧小白条开启，否则系统不会触发旋转建议）；\n"
+                           + "2. 如需无小白条且无底部留白，请同步开启下方「隐藏手势横条」与「移除底部导航栏占位」；\n"
+                           + "3. 首次启用需在 LSPosed 勾选「系统框架」并软重启一次。",
+                           "1. Keep system 'Hide full screen indicator' OFF in System Navigation settings so HyperOS triggers rotation suggestions.\n"
+                           + "2. Enable 'Hide Gesture Pill' & 'Remove Bottom Nav Inset' below for a clean no-bar look.\n"
+                           + "3. Ensure System Framework (android) is checked in LSPosed."),
+                        tr("知道了，开启", "Enable"), false,
+                        () -> {
+                            int scope = getRotationScope();
+                            save(prefs.edit()
+                                    .putBoolean("hint_rotation_shown", true)
+                                    .putBoolean("rotationEnabled", true)
+                                    .putInt("rotationScope", scope)
+                                    .putInt("rotationMode", scope)
+                                    .putBoolean("rotation", true));
+                        },
+                        () -> {
+                            suppressEvents = true;
+                            rotationSwitch.setChecked(false);
+                            suppressEvents = false;
+                        });
+                return;
+            }
+            int scope = getRotationScope();
+            save(prefs.edit()
+                    .putBoolean("rotationEnabled", checked)
+                    .putInt("rotationScope", scope)
+                    .putInt("rotationMode", checked ? scope : 0)
+                    .putBoolean("rotation", checked));
+        });
+        topRow.setOnClickListener(v -> {
+            if (isMasterEnabled() && rotationSwitch.isEnabled()) rotationSwitch.toggle();
+        });
+
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
+        tlp.rightMargin = dp(14);
+        topRow.addView(texts, tlp);
+        topRow.addView(rotationSwitch, new LinearLayout.LayoutParams(-2, -2));
+        rotationSection.addView(topRow, -1, -2);
+
+        rotationScopeTrack = new LinearLayout(this);
+        rotationScopeTrack.setOrientation(LinearLayout.HORIZONTAL);
+        rotationScopeTrack.setBackground(roundRect(pillBg, 14, 0, 0));
+        rotationScopeTrack.setPadding(dp(4), dp(4), dp(4), dp(4));
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(-1, -2);
+        stlp.topMargin = dp(10);
+        stlp.rightMargin = dp(2);
 
         String[] labels = enMode
-                ? new String[]{"Inner Only", "Off", "All"}
-                : new String[]{"仅内屏", "关闭", "全部"};
-        for (int i = 0; i < 3; i++) {
-            final int mode = segmentModes[i];
-            TextView seg = text(labels[i], 13.5f, secondary, true);
+                ? new String[]{"Inner Only (Rec)", "Inner + Cover"}
+                : new String[]{"仅内屏（推荐）", "内外屏全部"};
+        for (int i = 0; i < 2; i++) {
+            final int mode = scopeModes[i];
+            TextView seg = text(labels[i], 13f, secondary, true);
             seg.setGravity(Gravity.CENTER);
-            seg.setMinHeight(dp(36));
+            seg.setMinHeight(dp(34));
             seg.setClickable(true);
             seg.setFocusable(true);
             seg.setOnClickListener(v -> {
-                if (currentRotationMode == mode) return;
-                currentRotationMode = mode;
-                updateSegmentedUI();
-                save(prefs.edit().putInt("rotationMode", mode).putBoolean("rotation", mode != 0));
+                if (!isMasterEnabled() || !isRotationEnabled() || getRotationScope() == mode) return;
+                save(prefs.edit()
+                        .putInt("rotationScope", mode)
+                        .putInt("rotationMode", mode)
+                        .putBoolean("rotation", true));
             });
-            segmentViews[i] = seg;
-            track.addView(seg, new LinearLayout.LayoutParams(0, -2, 1f));
+            scopeViews[i] = seg;
+            rotationScopeTrack.addView(seg, new LinearLayout.LayoutParams(0, -2, 1f));
         }
-        wrap.addView(track, tlp);
-
-        rotationHint = text("", 12f, muted, false);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
-        hlp.topMargin = dp(8);
-        wrap.addView(rotationHint, hlp);
-        updateSegmentedUI();
-
-        parent.addView(wrap, -1, -2);
+        rotationSection.addView(rotationScopeTrack, stlp);
+        parent.addView(rotationSection, -1, -2);
     }
 
-    private void updateSegmentedUI() {
-        for (int i = 0; i < 3; i++) {
-            boolean selected = segmentModes[i] == currentRotationMode;
-            TextView seg = segmentViews[i];
+    private void updateRotationUI() {
+        boolean master = isMasterEnabled();
+        boolean rotOn = master && isRotationEnabled();
+        int scope = getRotationScope();
+        if (rotationSwitch != null) rotationSwitch.setEnabled(master && !ksuBusy);
+        if (rotationScopeTrack != null) rotationScopeTrack.setVisibility(rotOn ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < 2; i++) {
+            TextView seg = scopeViews[i];
             if (seg == null) continue;
+            boolean selected = scopeModes[i] == scope;
+            seg.setEnabled(rotOn);
             if (selected) {
                 seg.setBackground(roundRect(accent, 11, 0, 0));
                 seg.setTextColor(onAccent);
@@ -737,18 +1133,18 @@ public final class MainActivity extends Activity {
             }
         }
         if (rotationHint != null) {
-            if (currentRotationMode == 1) {
+            if (!rotOn) {
                 rotationHint.setText(tr(
-                        "推荐：仅内屏启用，合盖瞬间同步摘除按钮，避免拖慢切外屏",
-                        "Recommended: Inner screen only, instantly removes button on fold to avoid cover-screen delay"));
-            } else if (currentRotationMode == 0) {
+                        "独立控制折叠屏旋转建议开关（零数据库残留），需保持系统小白条逻辑开启",
+                        "Standalone rotation suggestion toggle (zero DB residue); keep system pill indicator enabled"));
+            } else if (scope == 1) {
                 rotationHint.setText(tr(
-                        "内外屏均关闭系统旋转建议按钮",
-                        "Disabled on both inner and cover displays"));
+                        "仅内屏启用，合盖瞬间同步销毁按钮，避免拖慢切外屏",
+                        "Inner screen only; instantly hides button on fold to avoid cover-screen delay"));
             } else {
                 rotationHint.setText(tr(
-                        "原厂行为：内外屏均允许弹出旋转建议",
-                        "Stock behavior: Enabled on both inner and cover displays"));
+                        "内外屏均允许弹出系统旋转建议按钮",
+                        "Enabled on both inner and cover displays"));
             }
         }
     }
@@ -795,18 +1191,33 @@ public final class MainActivity extends Activity {
         syncControlsFromState();
         refresh();
         if (isKsuDesired() && (t.portH != ksuConfiguredPort || t.landH != ksuConfiguredLand)) {
-            applyKsuAsync(true, t.portH, t.landH, false, prevPortH, prevLandH, prevPortPad, prevLandPad);
+            applyKsuAsync(true, t.portH, t.landH, getSelectedOuterEnabled(), getSelectedOuterHeight(),
+                    false, false, prevPortH, prevLandH, prevPortPad, prevLandPad,
+                    getSelectedOuterEnabled(), getSelectedOuterHeight());
         }
     }
 
     private void syncKsuIfNeeded() {
         int p = getSelectedPortHeight();
         int l = getSelectedLandHeight();
-        if (isKsuDesired() && (p != ksuConfiguredPort || l != ksuConfiguredLand)) {
+        boolean oe = getSelectedOuterEnabled();
+        int o = getSelectedOuterHeight();
+        if (isKsuDesired() && (p != ksuConfiguredPort || l != ksuConfiguredLand
+                || oe != ksuConfiguredOuterEnabled || (oe && o != ksuConfiguredOuter))) {
             int fbP = ksuConfiguredPort > 0 ? ksuConfiguredPort : (activePortRro > 0 ? activePortRro : TIERS[DEFAULT_TIER_INDEX].portH);
             int fbL = ksuConfiguredLand > 0 ? ksuConfiguredLand : (getEffectiveActiveLandRro() > 0 ? getEffectiveActiveLandRro() : TIERS[DEFAULT_TIER_INDEX].landH);
-            applyKsuAsync(true, p, l, false, fbP, fbL, getSelectedPortPad(), getSelectedLandPad());
+            int fbO = ksuConfiguredOuter > 0 ? ksuConfiguredOuter : (activeOuterRro > 0 ? activeOuterRro : KsuModuleManager.DEFAULT_OUTER_HEIGHT);
+            applyKsuAsync(true, p, l, oe, o, false, false, fbP, fbL,
+                    getSelectedPortPad(), getSelectedLandPad(), ksuConfiguredOuterEnabled, fbO);
         }
+    }
+
+    private boolean getSelectedOuterEnabled() {
+        return prefs.getBoolean("outerEnabled", activeOuterRro > 0);
+    }
+
+    private int getSelectedOuterHeight() {
+        return KsuModuleManager.snapOuterHeight(prefs.getInt("outerHeight", KsuModuleManager.DEFAULT_OUTER_HEIGHT));
     }
 
     private int getSelectedPortHeight() {
@@ -834,50 +1245,101 @@ public final class MainActivity extends Activity {
     }
 
     private boolean isKsuDesired() {
-        return prefs.getBoolean("ksuEnabled", ksuModuleInstalled || activePortRro > 0);
+        return isMasterEnabled() && prefs.getBoolean("ksuEnabled", false);
     }
 
     private boolean isLayoutLocked() {
-        return isKsuDesired() || activePortRro > 0;
+        return isMasterEnabled() && (isKsuDesired() || activePortRro > 0);
     }
 
     private boolean isEditingEnabled() {
-        return (isLayoutLocked() || prefs.getBoolean("experimentalLayout", false))
-                && prefs.getBoolean("enabled", true);
+        return isMasterEnabled() && (isLayoutLocked() || prefs.getBoolean("experimentalLayout", false));
     }
 
-    private boolean needsSoftRebootForKsu() {
-        if (isKsuDesired()) {
-            return activePortRro != getSelectedPortHeight()
-                    || getEffectiveActiveLandRro() != getSelectedLandHeight();
-        }
-        return activePortRro > 0 || activeLandRro > 0;
-    }
-
-    private void applyKsuAsync(boolean enable, int targetPort, int targetLand, boolean revertSwitchOnFail) {
-        applyKsuAsync(enable, targetPort, targetLand, revertSwitchOnFail,
-                getSelectedPortHeight(), getSelectedLandHeight(), getSelectedPortPad(), getSelectedLandPad());
-    }
-
-    private void applyKsuAsync(boolean enable, int targetPort, int targetLand, boolean revertSwitchOnFail,
-                               int prevPortH, int prevLandH, int prevPortPad, int prevLandPad) {
+    private void disableAllAndUninstallKsu() {
         if (ksuBusy) return;
         ksuBusy = true;
         refresh();
         new Thread(() -> {
-            KsuModuleManager.Result res = KsuModuleManager.apply(this, enable, targetPort, targetLand);
+            KsuModuleManager.Result res = KsuModuleManager.apply(
+                    this, false, getSelectedPortHeight(), getSelectedLandHeight(), false, getSelectedOuterHeight());
+            runOnUiThread(() -> {
+                ksuBusy = false;
+                if (res.ok) {
+                    ksuModuleInstalled = false;
+                    ksuConfiguredPort = -1;
+                    ksuConfiguredLand = -1;
+                    ksuConfiguredOuterEnabled = false;
+                    ksuConfiguredOuter = -1;
+                    save(prefs.edit()
+                            .putBoolean("enabled", false)
+                            .putBoolean("ksuEnabled", false)
+                            .putBoolean("experimentalLayout", false)
+                            .putBoolean("outerEnabled", false));
+                    syncControlsFromState();
+                    Toast.makeText(this, tr("已关闭全部功能并卸载 KernelSU 模块，请软重启彻底恢复原厂",
+                            "Disabled all features & uninstalled KernelSU module; soft reboot to restore stock"), Toast.LENGTH_LONG).show();
+                } else {
+                    suppressEvents = true;
+                    if (masterSwitch != null) masterSwitch.setChecked(true);
+                    suppressEvents = false;
+                    refresh();
+                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                }
+            });
+        }).start();
+    }
+
+    private boolean needsSoftRebootForKsu() {
+        if (isKsuDesired()) {
+            boolean innerDiff = activePortRro != getSelectedPortHeight()
+                    || getEffectiveActiveLandRro() != getSelectedLandHeight();
+            boolean outerWant = getSelectedOuterEnabled();
+            boolean outerDiff = outerWant
+                    ? (activeOuterRro != getSelectedOuterHeight())
+                    : (activeOuterRro > 0);
+            return innerDiff || outerDiff;
+        }
+        return activePortRro > 0 || activeLandRro > 0 || activeOuterRro > 0;
+    }
+
+    private void applyKsuAsync(boolean enable, int targetPort, int targetLand,
+                               boolean outerEnable, int targetOuter,
+                               boolean revertSwitchOnFail, boolean revertOuterSwitchOnFail) {
+        applyKsuAsync(enable, targetPort, targetLand, outerEnable, targetOuter,
+                revertSwitchOnFail, revertOuterSwitchOnFail,
+                getSelectedPortHeight(), getSelectedLandHeight(), getSelectedPortPad(), getSelectedLandPad(),
+                getSelectedOuterEnabled(), getSelectedOuterHeight());
+    }
+
+    private void applyKsuAsync(boolean enable, int targetPort, int targetLand,
+                               boolean outerEnable, int targetOuter,
+                               boolean revertSwitchOnFail, boolean revertOuterSwitchOnFail,
+                               int prevPortH, int prevLandH, int prevPortPad, int prevLandPad,
+                               boolean prevOuterEn, int prevOuterH) {
+        if (ksuBusy) return;
+        ksuBusy = true;
+        refresh();
+        new Thread(() -> {
+            KsuModuleManager.Result res = KsuModuleManager.apply(
+                    this, enable, targetPort, targetLand, outerEnable, targetOuter);
             runOnUiThread(() -> {
                 ksuBusy = false;
                 if (res.ok) {
                     int sp = KsuModuleManager.snapPortHeight(targetPort);
                     int sl = KsuModuleManager.snapLandHeight(targetLand);
+                    int so = KsuModuleManager.snapOuterHeight(targetOuter);
                     ksuModuleInstalled = enable;
                     ksuConfiguredPort = enable ? sp : -1;
                     ksuConfiguredLand = enable ? sl : -1;
+                    ksuConfiguredOuterEnabled = enable && outerEnable;
+                    ksuConfiguredOuter = (enable && outerEnable) ? so : -1;
                     SharedPreferences.Editor ed = prefs.edit()
                             .putBoolean("ksuEnabled", enable)
                             .putInt("height", sp)
-                            .putInt("landHeight", sl);
+                            .putInt("landHeight", sl)
+                            .putBoolean("outerEnabled", outerEnable)
+                            .putInt("outerHeight", so);
                     if (enable) {
                         ed.putBoolean("experimentalLayout", true);
                         if (!prefs.contains("portPad")) {
@@ -895,6 +1357,11 @@ public final class MainActivity extends Activity {
                         suppressEvents = true;
                         ksuSwitch.setChecked(!enable);
                         suppressEvents = false;
+                    } else if (revertOuterSwitchOnFail && outerSwitch != null) {
+                        prefs.edit().putBoolean("outerEnabled", prevOuterEn).apply();
+                        suppressEvents = true;
+                        outerSwitch.setChecked(prevOuterEn);
+                        suppressEvents = false;
                     } else if (!revertSwitchOnFail) {
                         prefs.edit()
                                 .putInt("height", KsuModuleManager.snapPortHeight(prevPortH))
@@ -902,6 +1369,8 @@ public final class MainActivity extends Activity {
                                 .putInt("portPad", prevPortPad)
                                 .putInt("landPad", prevLandPad)
                                 .putInt("paddingDelta", prevPortPad - 58)
+                                .putBoolean("outerEnabled", prevOuterEn)
+                                .putInt("outerHeight", KsuModuleManager.snapOuterHeight(prevOuterH))
                                 .apply();
                         syncControlsFromState();
                     }
@@ -919,13 +1388,23 @@ public final class MainActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 activePortRro = KsuModuleManager.getActivePortRroHeight(this);
                 activeLandRro = KsuModuleManager.getActiveLandRroHeight(this);
+                activeOuterRro = KsuModuleManager.getActiveOuterRroHeight(this);
                 if (st.rootGranted) {
                     ksuModuleInstalled = st.installed;
                     ksuConfiguredPort = st.configuredPort;
                     ksuConfiguredLand = st.configuredLand > 0 ? st.configuredLand : st.configuredPort;
+                    ksuConfiguredOuterEnabled = st.installed && st.configuredOuterEnabled;
+                    ksuConfiguredOuter = st.configuredOuter;
                     boolean effectiveKsu = st.installed;
-                    if (!prefs.contains("ksuEnabled") || prefs.getBoolean("ksuEnabled", false) != effectiveKsu) {
-                        SharedPreferences.Editor ed = prefs.edit().putBoolean("ksuEnabled", effectiveKsu);
+                    SharedPreferences.Editor ed = prefs.edit();
+                    boolean dirty = false;
+                    if (effectiveKsu && !prefs.contains("enabled")) {
+                        ed.putBoolean("enabled", true);
+                        dirty = true;
+                    }
+                    if (!prefs.contains("ksuEnabled") || (isMasterEnabled() && prefs.getBoolean("ksuEnabled", false) != effectiveKsu)) {
+                        ed.putBoolean("ksuEnabled", effectiveKsu);
+                        dirty = true;
                         if (effectiveKsu) {
                             ed.putBoolean("experimentalLayout", true);
                             Tier def = TIERS[DEFAULT_TIER_INDEX];
@@ -937,8 +1416,16 @@ public final class MainActivity extends Activity {
                                     : (activeLandRro > 0 ? KsuModuleManager.snapLandHeight(activeLandRro) : def.landH);
                             ed.putInt("height", syncP).putInt("landHeight", syncL);
                         }
-                        ed.apply();
                     }
+                    if (!prefs.contains("outerEnabled") || (effectiveKsu && isMasterEnabled() && prefs.getBoolean("outerEnabled", false) != st.configuredOuterEnabled)) {
+                        ed.putBoolean("outerEnabled", effectiveKsu && st.configuredOuterEnabled);
+                        dirty = true;
+                    }
+                    if (st.configuredOuter > 0 && (!prefs.contains("outerHeight") || prefs.getInt("outerHeight", -1) != KsuModuleManager.snapOuterHeight(st.configuredOuter))) {
+                        ed.putInt("outerHeight", KsuModuleManager.snapOuterHeight(st.configuredOuter));
+                        dirty = true;
+                    }
+                    if (dirty) ed.apply();
                 }
                 syncControlsFromState();
                 refresh();
@@ -948,8 +1435,14 @@ public final class MainActivity extends Activity {
 
     private void syncControlsFromState() {
         suppressEvents = true;
+        boolean master = isMasterEnabled();
+        if (masterSwitch != null) masterSwitch.setChecked(master);
+        if (rotationSwitch != null) rotationSwitch.setChecked(master && isRotationEnabled());
+        if (hideSwitch != null) hideSwitch.setChecked(master && prefs.getBoolean("hide", false));
+        if (clearSwitch != null) clearSwitch.setChecked(master && prefs.getBoolean("clear", false));
         if (ksuSwitch != null) ksuSwitch.setChecked(isKsuDesired());
-        if (layoutSwitch != null) layoutSwitch.setChecked(isLayoutLocked() || prefs.getBoolean("experimentalLayout", false));
+        if (layoutSwitch != null) layoutSwitch.setChecked(master && (isLayoutLocked() || prefs.getBoolean("experimentalLayout", false)));
+        if (outerSwitch != null) outerSwitch.setChecked(isKsuDesired() && getSelectedOuterEnabled());
         int p = getSelectedPortHeight();
         int l = getSelectedLandHeight();
         int pp = getSelectedPortPad();
@@ -1007,23 +1500,26 @@ public final class MainActivity extends Activity {
             if (ksuOn) {
                 String name = tierDisplayName(portH, landH, portPad, landPad);
                 boolean pending = activePortRro != portH || getEffectiveActiveLandRro() != landH;
-                boolean needFrameworkScope = !pending && activePortRro > 0 && activePortRro < 140
-                        && lastPortraitCutoutTop > activePortRro;
+                boolean needFrameworkScope = (!pending && activePortRro > 0 && activePortRro < 140
+                        && lastPortraitCutoutTop > activePortRro)
+                        || (activeOuterRro > 0 && activeOuterRro < 126 && lastOuterCutoutTop > activeOuterRro);
                 if (needFrameworkScope) {
+                    int mismatch = lastOuterCutoutTop > activeOuterRro && activeOuterRro > 0
+                            ? lastOuterCutoutTop : lastPortraitCutoutTop;
                     tierSummaryHint.setTextColor(amberAccent);
                     tierSummaryHint.setText(enMode
-                            ? ("Note: Portrait cutout inset is still " + lastPortraitCutoutTop
+                            ? ("Note: Portrait cutout inset is still " + mismatch
                                + " px. Enable System Framework (android) in LSPosed and soft-reboot to prevent toolbar overlap.")
-                            : ("提示：检测到竖屏挖孔避让仍为 " + lastPortraitCutoutTop
-                               + " px，请在 LSPosed 勾选「系统框架」并软重启，避免酷安等应用竖屏顶栏压字。"));
+                            : ("提示：检测到竖屏挖孔避让仍为 " + mismatch
+                               + " px，请在 LSPosed 勾选「系统框架」并软重启，避免应用竖屏顶栏压字。"));
                 } else {
                     tierSummaryHint.setTextColor(pending ? amberAccent : secondary);
                     tierSummaryHint.setText(enMode
-                            ? ("Selected: " + name + " (P " + portH + " / L " + landH
-                               + " px, offset " + portPad + " / " + landPad + " px) · Cover 126 px untouched"
+                            ? ("Inner: " + name + " (P " + portH + " / L " + landH
+                               + " px, offset " + portPad + " / " + landPad + " px)"
                                + (pending ? " · Soft reboot required" : ""))
-                            : ("当前选择：" + name + "（竖 " + portH + " / 横 " + landH
-                               + " px，顶距 " + portPad + " / " + landPad + " px）· 外屏 126 px 不受影响"
+                            : ("内屏当前：" + name + "（竖 " + portH + " / 横 " + landH
+                               + " px，顶距 " + portPad + " / " + landPad + " px）"
                                + (pending ? " · 待软重启生效" : "")));
                 }
             } else {
@@ -1031,6 +1527,52 @@ public final class MainActivity extends Activity {
                 tierSummaryHint.setText(tr(
                         "未开启上方 KernelSU 模块时，档位仅作用于系统界面，无法改动绝大多数应用顶部状态栏区域的实际占用空间。",
                         "Without the KernelSU module above, presets only apply to SystemUI and cannot change most apps' actual top status bar inset."));
+            }
+        }
+
+        boolean outerOn = ksuOn && getSelectedOuterEnabled();
+        int outerH = getSelectedOuterHeight();
+        boolean master = isMasterEnabled();
+        if (outerSection != null) outerSection.setAlpha(ksuOn && master ? 1f : 0.42f);
+        if (outerSwitch != null) outerSwitch.setEnabled(ksuOn && master && !ksuBusy);
+        if (outerDesc != null) {
+            if (!ksuOn) {
+                outerDesc.setTextColor(muted);
+                outerDesc.setText(tr(
+                        "需先开启上方 KernelSU 全局模块；当前外屏保持原厂 126 px。",
+                        "Requires the KernelSU global module above; cover stays at stock 126 px."));
+            } else if (outerOn) {
+                boolean outerPending = activeOuterRro != outerH;
+                outerDesc.setTextColor(outerPending ? amberAccent : secondary);
+                outerDesc.setText(enMode
+                        ? ("Cover borrow mode: 126 → " + outerH + " px (reclaims " + (126 - outerH)
+                           + " px, clock & Super Island stay lens-aligned)" + (outerPending ? " · Soft reboot required" : ""))
+                        : ("外屏借位模式：原厂 126 → 上报 " + outerH + " px（收回 " + (126 - outerH)
+                           + " px，时间与超级岛维持挖孔居中）" + (outerPending ? " · 待软重启生效" : "")));
+            } else {
+                boolean outerPendingOff = activeOuterRro > 0;
+                outerDesc.setTextColor(outerPendingOff ? amberAccent : secondary);
+                outerDesc.setText(outerPendingOff
+                        ? tr("已关闭外屏收窄，软重启后恢复原厂 126 px。", "Cover compact disabled; soft reboot to restore 126 px.")
+                        : tr("借位模式（原厂 126 → 推荐上报 76 px）· 保持状态栏文字与挖孔对齐，大幅收缩应用额头留白。",
+                             "Borrow mode (Stock 126 → Rec 76 px) · Keeps status text lens-aligned while reclaiming app forehead space."));
+            }
+        }
+        if (outerPresetRow != null) {
+            outerPresetRow.setVisibility(outerOn ? View.VISIBLE : View.GONE);
+            for (int i = 0; i < OUTER_PRESETS.length; i++) {
+                TextView seg = outerPresetViews[i];
+                if (seg == null) continue;
+                boolean sel = (OUTER_PRESETS[i] == outerH);
+                seg.setEnabled(outerOn && !ksuBusy);
+                if (sel) {
+                    seg.setBackground(roundRect(accent, 11, 0, 0));
+                    seg.setTextColor(onAccent);
+                } else {
+                    seg.setBackground(new RippleDrawable(
+                            ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 11, 0, 0)));
+                    seg.setTextColor(secondary);
+                }
             }
         }
 
@@ -1066,7 +1608,7 @@ public final class MainActivity extends Activity {
 
     private void refresh() {
         long loaded = prefs.getLong("loaded", 0);
-        boolean enabled = prefs.getBoolean("enabled", true);
+        boolean enabled = isMasterEnabled();
         boolean pendingSysUi = prefs.getInt("version", -1) != prefs.getInt("revision", 0);
         boolean pendingSoftReboot = needsSoftRebootForKsu();
         boolean ksuOn = isKsuDesired();
@@ -1081,9 +1623,12 @@ public final class MainActivity extends Activity {
 
         if (chipRro != null) {
             if (activePortRro > 0) {
+                String outerChip = activeOuterRro > 0
+                        ? (enMode ? ("/C" + activeOuterRro) : ("/外" + activeOuterRro))
+                        : "";
                 chipRro.setText(enMode
-                        ? ("Global P" + activePortRro + "/L" + effActiveLand)
-                        : ("全局 竖" + activePortRro + "/横" + effActiveLand));
+                        ? ("Global P" + activePortRro + "/L" + effActiveLand + outerChip)
+                        : ("全局 竖" + activePortRro + "/横" + effActiveLand + outerChip));
                 chipRro.setTextColor(accent);
             } else {
                 chipRro.setText(tr("全局原厂 140 px", "Global Stock 140 px"));
@@ -1102,26 +1647,68 @@ public final class MainActivity extends Activity {
             heroSub.setText(tr("正在写入竖屏 / 横屏双静态 RRO 与模块配置，请稍候", "Writing portrait & landscape static RROs…"));
             heroActionBtn.setVisibility(View.GONE);
         } else if (!enabled) {
-            hero.setBackground(roundRect(cardBg, 24, cardStroke, 1));
-            heroTitle.setTextColor(ink);
-            heroTitle.setText(tr("已暂停", "Paused"));
-            heroSub.setText(tr("模块总开关已关闭，点击重启系统界面后生效", "Module is disabled; restart SystemUI to apply"));
-            heroActionBtn.setVisibility(View.VISIBLE);
-            heroActionBtn.setText(tr("重启系统界面生效", "Restart SystemUI"));
-            heroActionBtn.setBackground(roundRect(pillBg, 999, 0, 0));
-            heroActionBtn.setTextColor(ink);
-            heroActionBtn.setOnClickListener(v -> confirmRestart(false));
+            if (ksuModuleInstalled) {
+                hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
+                heroTitle.setTextColor(amberAccent);
+                heroTitle.setText(tr("已关闭 · 仍有残留 KSU 高度模块", "Disabled · KSU Module Still Installed"));
+                heroSub.setText(tr("检测到全局状态栏高度模块尚未卸载，请先点击下方按钮卸载模块，再软重启恢复原厂",
+                        "Global status bar RRO module is still installed. Uninstall it first, then soft reboot to restore stock."));
+                heroActionBtn.setVisibility(View.VISIBLE);
+                heroActionBtn.setText(tr("卸载残留高度模块", "Uninstall Residual RRO Module"));
+                heroActionBtn.setBackground(roundRect(dangerInk, 999, 0, 0));
+                heroActionBtn.setTextColor(0xffffffff);
+                heroActionBtn.setOnClickListener(v -> disableAllAndUninstallKsu());
+            } else if (pendingSoftReboot) {
+                hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
+                heroTitle.setTextColor(amberAccent);
+                heroTitle.setText(tr("已关闭 · 待软重启完全恢复原厂", "Disabled · Soft Reboot to Restore Stock"));
+                heroSub.setText(tr("总开关与 KernelSU 全局模块已卸载，请软重启 Android 彻底恢复原厂状态栏与系统行为",
+                        "Master switch & KernelSU RRO uninstalled; soft reboot Android to fully restore stock"));
+                heroActionBtn.setVisibility(View.VISIBLE);
+                heroActionBtn.setText(tr("立即软重启恢复原厂", "Soft Reboot to Restore"));
+                heroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
+                heroActionBtn.setTextColor(dark ? 0xff1c1200 : 0xffffffff);
+                heroActionBtn.setOnClickListener(v -> confirmRestart(true));
+            } else if (loaded > 0 && pendingSysUi) {
+                hero.setBackground(roundRect(cardBg, 24, cardStroke, 1));
+                heroTitle.setTextColor(ink);
+                heroTitle.setText(tr("已关闭 · 待重启系统界面", "Disabled · Restart SystemUI"));
+                heroSub.setText(tr("模块总开关已关闭，点击重启系统界面后完全恢复原厂",
+                        "Master switch is off; restart SystemUI to apply"));
+                heroActionBtn.setVisibility(View.VISIBLE);
+                heroActionBtn.setText(tr("重启系统界面生效", "Restart SystemUI"));
+                heroActionBtn.setBackground(roundRect(pillBg, 999, 0, 0));
+                heroActionBtn.setTextColor(ink);
+                heroActionBtn.setOnClickListener(v -> confirmRestart(false));
+            } else {
+                hero.setBackground(roundRect(cardBg, 24, cardStroke, 1));
+                heroTitle.setTextColor(ink);
+                heroTitle.setText(tr("未启用", "Inactive"));
+                heroSub.setText(tr("所有功能默认关闭，请开启下方「启用 FoldNav」总开关后按需启用各项功能",
+                        "All features are off by default. Turn on 'Enable FoldNav' below to begin."));
+                heroActionBtn.setVisibility(View.GONE);
+            }
         } else if (pendingSoftReboot) {
             hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
             heroTitle.setTextColor(amberAccent);
             heroTitle.setText(enMode
                     ? ("Soft Reboot Required · " + selectedLabel)
                     : ("待软重启 · 已切换至" + selectedLabel));
+            boolean outerWant = ksuOn && getSelectedOuterEnabled();
+            int targetOuter = getSelectedOuterHeight();
+            String curOuterSuffix = activeOuterRro > 0
+                    ? (enMode ? ("/C" + activeOuterRro) : ("/外" + activeOuterRro))
+                    : (outerWant ? (enMode ? "/C126" : "/外126") : "");
+            String tgtOuterSuffix = outerWant
+                    ? (enMode ? ("/C" + targetOuter) : ("/外" + targetOuter))
+                    : (activeOuterRro > 0 ? (enMode ? "/C126" : "/外126") : "");
             String curText = activePortRro > 0
-                    ? (enMode ? ("P" + activePortRro + "/L" + effActiveLand + " px") : ("竖" + activePortRro + "/横" + effActiveLand + " px"))
+                    ? (enMode ? ("P" + activePortRro + "/L" + effActiveLand + curOuterSuffix + " px")
+                              : ("竖" + activePortRro + "/横" + effActiveLand + curOuterSuffix + " px"))
                     : tr("原厂 140 px", "Stock 140 px");
             String tgtText = ksuOn
-                    ? (enMode ? ("P" + targetPort + "/L" + targetLand + " px") : ("竖" + targetPort + "/横" + targetLand + " px"))
+                    ? (enMode ? ("P" + targetPort + "/L" + targetLand + tgtOuterSuffix + " px")
+                              : ("竖" + targetPort + "/横" + targetLand + tgtOuterSuffix + " px"))
                     : tr("原厂 140 px", "Stock 140 px");
             heroSub.setText(enMode
                     ? ("Active " + curText + " → Target " + tgtText + ", soft reboot to apply globally")
@@ -1158,9 +1745,12 @@ public final class MainActivity extends Activity {
             hero.setBackground(roundRect(accentContainer, 24, accentStroke, 1));
             heroTitle.setTextColor(accent);
             if (activePortRro > 0) {
+                String outerActive = activeOuterRro > 0
+                        ? (enMode ? (" · C " + activeOuterRro) : (" · 外 " + activeOuterRro))
+                        : "";
                 heroTitle.setText(enMode
-                        ? ("Active · " + selectedLabel + " (P " + activePortRro + " / L " + effActiveLand + " px)")
-                        : ("已生效 · " + selectedLabel + "（竖 " + activePortRro + " / 横 " + effActiveLand + " px）"));
+                        ? ("Active · " + selectedLabel + " (P " + activePortRro + " / L " + effActiveLand + outerActive + " px)")
+                        : ("已生效 · " + selectedLabel + "（竖 " + activePortRro + " / 横 " + effActiveLand + outerActive + " px）"));
             } else {
                 heroTitle.setText(tr("已生效 · 配置已同步", "Active · Synced"));
             }
@@ -1168,15 +1758,24 @@ public final class MainActivity extends Activity {
             heroActionBtn.setVisibility(View.GONE);
         }
 
-        if (ksuSwitch != null) ksuSwitch.setEnabled(!ksuBusy);
+        if (masterSwitch != null) masterSwitch.setEnabled(!ksuBusy);
+        float childAlpha = enabled ? 1f : 0.42f;
+        if (rotationSection != null) rotationSection.setAlpha(childAlpha);
+        if (hideRow != null) hideRow.setAlpha(childAlpha);
+        if (clearRow != null) clearRow.setAlpha(childAlpha);
+        if (hideSwitch != null) hideSwitch.setEnabled(enabled && !ksuBusy);
+        if (clearSwitch != null) clearSwitch.setEnabled(enabled && !ksuBusy);
+        if (topCardBox != null) topCardBox.setAlpha(childAlpha);
+        if (ksuSwitch != null) ksuSwitch.setEnabled(enabled && !ksuBusy);
+        updateRotationUI();
         if (ksuDesc != null) {
             if (ksuBusy) {
                 ksuDesc.setText(tr("正在通过 Root 部署并同步 KernelSU 双静态 RRO 模块…",
                         "Deploying dual KernelSU static RROs via Root…"));
             } else if (ksuOn) {
                 ksuDesc.setText(tr(
-                        "已托管 KernelSU 双静态 RRO（仅覆盖内屏 sw550dp，不动外屏 126 px 与挖孔），已自动锁定下方布局开关。",
-                        "Managed dual static RROs (inner sw550dp only; cover 126 px untouched). Layout switch locked below."));
+                        "已托管 KernelSU 静态 RRO（内屏 sw550dp + 可选外屏，不动硬件挖孔），已自动锁定下方布局开关。",
+                        "Managed static RROs (inner sw550dp + optional cover; hardware cutouts untouched). Layout switch locked below."));
             } else {
                 ksuDesc.setText(tr(
                         "未开启此模块时，仅能调整系统状态栏显示与顶距，无法改动绝大多数应用顶部状态栏区域的实际占用空间（仍保留原厂 140 px）。",
@@ -1387,6 +1986,17 @@ public final class MainActivity extends Activity {
                 });
         box.addView(ghRow, -1, -2);
 
+        // One-tap Factory Restore row (uninstall KSU RRO + clean show_rotation_suggestions + reset switches)
+        LinearLayout restoreRow = makeSettingsActionRow(
+                tr("一键彻底还原原厂", "One-Tap Factory Restore"),
+                tr("卸载前推荐：清理 KSU 高度模块与旋转建议键值，免输命令",
+                   "Before uninstalling: removes KSU RRO & rotation DB key"),
+                chip(tr("还原", "Reset"), dark ? 0xff3b1818 : 0xfffee2e2, dangerInk), false, () -> {
+                    dialog.dismiss();
+                    confirmFactoryRestore();
+                });
+        box.addView(restoreRow, -1, -2);
+
         // Close button
         TextView doneBtn = text(tr("完成", "Done"), 14.5f, ink, true);
         doneBtn.setGravity(Gravity.CENTER);
@@ -1441,6 +2051,55 @@ public final class MainActivity extends Activity {
         row.addView(rightBadge, new LinearLayout.LayoutParams(-2, -2));
         row.setOnClickListener(v -> onClick.run());
         return row;
+    }
+
+    private void confirmFactoryRestore() {
+        showFeatureConfirmDialog(
+                tr("一键彻底还原原厂", "One-Tap Factory Restore"),
+                tr("将自动执行以下 3 项清理（全程免输指令）：\n"
+                   + "1. 卸载 KernelSU 全局状态栏高度模块并清理 @idmap 缓存；\n"
+                   + "2. 清除系统库中残留的 show_rotation_suggestions 键值，恢复折叠屏原厂状态；\n"
+                   + "3. 关闭 FoldNav 全部功能开关。\n\n"
+                   + "完成后软重启（或卸载本应用后重启手机）即可 100% 恢复原厂无残留。",
+                   "This will automatically:\n"
+                   + "1. Uninstall the KernelSU status bar RRO module & clear @idmap caches;\n"
+                   + "2. Delete any residual show_rotation_suggestions secure setting;\n"
+                   + "3. Turn off all FoldNav toggles.\n\n"
+                   + "Soft reboot (or uninstall & reboot) afterwards to restore 100% stock."),
+                tr("立即还原", "Restore Stock"), true,
+                () -> {
+                    if (ksuBusy) return;
+                    ksuBusy = true;
+                    refresh();
+                    new Thread(() -> {
+                        KsuModuleManager.Result res = KsuModuleManager.factoryRestore();
+                        runOnUiThread(() -> {
+                            ksuBusy = false;
+                            if (res.ok) {
+                                ksuModuleInstalled = false;
+                                ksuConfiguredPort = -1;
+                                ksuConfiguredLand = -1;
+                                ksuConfiguredOuterEnabled = false;
+                                ksuConfiguredOuter = -1;
+                                save(prefs.edit()
+                                        .putBoolean("enabled", false)
+                                        .putBoolean("rotationEnabled", false)
+                                        .putInt("rotationMode", 0)
+                                        .putBoolean("rotation", false)
+                                        .putBoolean("hide", false)
+                                        .putBoolean("clear", false)
+                                        .putBoolean("ksuEnabled", false)
+                                        .putBoolean("experimentalLayout", false)
+                                        .putBoolean("outerEnabled", false));
+                                syncControlsFromState();
+                                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                            } else {
+                                refresh();
+                                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }).start();
+                }, null);
     }
 
     private void openUrl(String url) {
@@ -1718,6 +2377,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         activePortRro = KsuModuleManager.getActivePortRroHeight(this);
         activeLandRro = KsuModuleManager.getActiveLandRroHeight(this);
+        activeOuterRro = KsuModuleManager.getActiveOuterRroHeight(this);
         refresh();
         probeKsuStateAsync();
     }
@@ -1734,16 +2394,22 @@ public final class MainActivity extends Activity {
         initAppearanceAndPalette();
         activePortRro = KsuModuleManager.getActivePortRroHeight(this);
         activeLandRro = KsuModuleManager.getActiveLandRroHeight(this);
+        activeOuterRro = KsuModuleManager.getActiveOuterRroHeight(this);
         if (activePortRro > 0 && !prefs.contains("ksuEnabled")) {
             Tier def = TIERS[DEFAULT_TIER_INDEX];
             int initPort = KsuModuleManager.snapPortHeight(activePortRro);
             int initLand = activeLandRro > 0 ? KsuModuleManager.snapLandHeight(activeLandRro) : def.landH;
-            prefs.edit()
+            SharedPreferences.Editor initEd = prefs.edit()
+                    .putBoolean("enabled", true)
                     .putBoolean("ksuEnabled", true)
                     .putBoolean("experimentalLayout", true)
                     .putInt("height", initPort)
-                    .putInt("landHeight", initLand)
-                    .apply();
+                    .putInt("landHeight", initLand);
+            if (activeOuterRro > 0) {
+                initEd.putBoolean("outerEnabled", true)
+                      .putInt("outerHeight", KsuModuleManager.snapOuterHeight(activeOuterRro));
+            }
+            initEd.apply();
         }
 
         getWindow().setDecorFitsSystemWindows(false);
@@ -1842,28 +2508,29 @@ public final class MainActivity extends Activity {
 
         // Card 1: Rotation Suggestion & Gesture Navigation (Top)
         LinearLayout navCard = card(tr("旋转建议与手势导航", "Rotation & Gesture Navigation"));
-        addToggleRow(navCard, tr("启用 FoldNav", "Enable FoldNav"),
-                tr("模块总开关，修改后重启系统界面生效", "Master switch; restart SystemUI after changes"), "enabled", true);
+        addMasterToggleRow(navCard);
         navCard.addView(makeDivider());
-        addRotationSegmented(navCard);
+        addRotationSection(navCard);
         navCard.addView(makeDivider());
-        addToggleRow(navCard, tr("隐藏手势横条", "Hide Gesture Pill"),
+        hideRow = addChildToggleRow(navCard, tr("隐藏手势横条", "Hide Gesture Pill"),
                 tr("保留旋转建议必需：请保持系统自带「隐藏手势提示线」关闭",
                    "Required for rotation button: keep system 'Hide full screen indicator' OFF"), "hide", true);
         navCard.addView(makeDivider());
-        addToggleRow(navCard, tr("移除底部导航栏占位", "Remove Bottom Nav Inset"),
+        clearRow = addChildToggleRow(navCard, tr("移除底部导航栏占位", "Remove Bottom Nav Inset"),
                 tr("消除底部空白，保留手势触发区与旋转建议链路",
-                   "Removes bottom space while preserving gestures and rotation button"), "clear", true);
+                   "Removes bottom space while preserving gestures and rotation button"), "clear", false);
 
-        // Card 2: Inner Screen Status Bar Tiers & Global Height (Below)
-        LinearLayout topCard = card(tr("内屏状态栏收窄", "Inner Status Bar Compact"));
-        addKsuModuleRow(topCard);
-        topCard.addView(makeDivider());
-        addInterlockedLayoutRow(topCard);
-        topCard.addView(makeDivider());
-        addTierSelectorSection(topCard);
-        topCard.addView(makeDivider());
-        addAdvancedDrawer(topCard);
+        // Card 2: Status Bar Compact (Inner & Optional Cover)
+        topCardBox = card(tr("状态栏收窄", "Status Bar Compact"));
+        addKsuModuleRow(topCardBox);
+        topCardBox.addView(makeDivider());
+        addInterlockedLayoutRow(topCardBox);
+        topCardBox.addView(makeDivider());
+        addTierSelectorSection(topCardBox);
+        topCardBox.addView(makeDivider());
+        addOuterScreenSection(topCardBox);
+        topCardBox.addView(makeDivider());
+        addAdvancedDrawer(topCardBox);
 
         TextView footer = text(tr(
                 "LSPosed 勾选「系统界面」与「系统框架」· 右上角齿轮可切换主题/语言与检查更新",
@@ -1898,6 +2565,9 @@ public final class MainActivity extends Activity {
             boolean isLand = dm.widthPixels > dm.heightPixels;
             if (isInner && !isLand && cutoutTop > 0 && lastPortraitCutoutTop != cutoutTop) {
                 lastPortraitCutoutTop = cutoutTop;
+                updateVisualState();
+            } else if (!isInner && !isLand && cutoutTop > 0 && lastOuterCutoutTop != cutoutTop) {
+                lastOuterCutoutTop = cutoutTop;
                 updateVisualState();
             }
             chipScreen.setText(isInner
