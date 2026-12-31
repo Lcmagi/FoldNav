@@ -2,6 +2,7 @@ package local.foldnav;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -14,6 +15,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
@@ -103,6 +105,8 @@ public final class MainActivity extends Activity {
     private ImageButton powerBtn;
     private PopupWindow powerPopup;
     private Dialog confirmDialog;
+    private TextView updateBadge, updateSub;
+    private boolean checkingUpdate;
 
     private int currentRotationMode = 1;
     private int activePortRro = -1;
@@ -1192,6 +1196,189 @@ public final class MainActivity extends Activity {
                 .setDuration(150).setInterpolator(new DecelerateInterpolator()).start();
     }
 
+    private void addActionRow(LinearLayout parent, String title, String subtitle, TextView rightBadge, Runnable onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(20), dp(14), dp(18), dp(14));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 16, 0, 0)));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(text(title, 15.5f, ink, true));
+        TextView d = text(subtitle, 12.5f, secondary, false);
+        d.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+        dlp.topMargin = dp(2);
+        texts.addView(d, dlp);
+        if ("检查更新".equals(title)) updateSub = d;
+
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        textLp.rightMargin = dp(12);
+        row.addView(texts, textLp);
+        row.addView(rightBadge, new LinearLayout.LayoutParams(-2, -2));
+        row.setOnClickListener(v -> onClick.run());
+        parent.addView(row, -1, -2);
+    }
+
+    private void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Throwable ignored) {
+            Toast.makeText(this, "无法打开浏览器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void triggerUpdateCheck() {
+        if (checkingUpdate) return;
+        checkingUpdate = true;
+        if (updateBadge != null) {
+            updateBadge.setText("检测中…");
+            updateBadge.setBackground(roundRect(amberContainer, 999, 0, 0));
+            updateBadge.setTextColor(amberAccent);
+        }
+        new Thread(() -> {
+            UpdateChecker.CheckResult res = UpdateChecker.check(this);
+            runOnUiThread(() -> {
+                checkingUpdate = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (updateBadge != null) {
+                    if (res.ok && res.hasUpdate) {
+                        updateBadge.setText("有新版本 v" + res.latestVersion);
+                        updateBadge.setBackground(roundRect(amberContainer, 999, 0, 0));
+                        updateBadge.setTextColor(amberAccent);
+                    } else if (res.ok) {
+                        updateBadge.setText("已是最新");
+                        updateBadge.setBackground(roundRect(accentContainer, 999, 0, 0));
+                        updateBadge.setTextColor(accent);
+                    } else {
+                        updateBadge.setText("重试");
+                        updateBadge.setBackground(roundRect(pillBg, 999, 0, 0));
+                        updateBadge.setTextColor(ink);
+                    }
+                }
+                if (updateSub != null && res.ok) {
+                    updateSub.setText("当前 v" + res.currentVersion + " · 命中线路：" + res.sourceName);
+                }
+                showUpdateDialog(res);
+            });
+        }).start();
+    }
+
+    private void showUpdateDialog(UpdateChecker.CheckResult res) {
+        if (confirmDialog != null && confirmDialog.isShowing()) confirmDialog.dismiss();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundRect(cardBg, 26, cardStroke, 1));
+        box.setPadding(dp(24), dp(22), dp(24), dp(20));
+
+        String title;
+        String msg;
+        if (!res.ok) {
+            title = "检查更新失败";
+            msg = "大陆 CDN 与 GitHub 均暂时不可达（" + res.error + "）。你可以直接用浏览器访问项目 Releases 页面。";
+        } else if (res.hasUpdate) {
+            title = "发现新版本 v" + res.latestVersion;
+            msg = "当前版本：v" + res.currentVersion + "\n更新线路：" + res.sourceName
+                    + (res.notes.isEmpty() ? "" : ("\n\n更新内容：\n" + res.notes));
+        } else {
+            title = "已是最新版本";
+            msg = "当前版本 v" + res.currentVersion + " 已是最新。\n更新线路：" + res.sourceName;
+        }
+
+        box.addView(text(title, 18f, res.ok && res.hasUpdate ? accent : ink, true));
+        TextView body = text(msg, 13.5f, secondary, false);
+        body.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.topMargin = dp(10);
+        box.addView(body, blp);
+
+        LinearLayout btnBar = new LinearLayout(this);
+        btnBar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, -2);
+        barLp.topMargin = dp(20);
+
+        if (res.ok && res.hasUpdate) {
+            TextView ghBtn = text("GitHub 原链", 14f, ink, true);
+            ghBtn.setGravity(Gravity.CENTER);
+            ghBtn.setBackground(new RippleDrawable(
+                    ColorStateList.valueOf(rippleColor),
+                    roundRect(pillBg, 999, 0, 0),
+                    roundRect(0xffffffff, 999, 0, 0)));
+            ghBtn.setClickable(true);
+            ghBtn.setFocusable(true);
+            ghBtn.setOnClickListener(v -> {
+                dialog.dismiss();
+                openUrl(res.apkUrl);
+            });
+
+            TextView mirrorBtn = text("大陆镜像下载", 14f, onAccent, true);
+            mirrorBtn.setGravity(Gravity.CENTER);
+            mirrorBtn.setBackground(new RippleDrawable(
+                    ColorStateList.valueOf(0x33ffffff),
+                    roundRect(accent, 999, 0, 0),
+                    roundRect(0xffffffff, 999, 0, 0)));
+            mirrorBtn.setClickable(true);
+            mirrorBtn.setFocusable(true);
+            mirrorBtn.setOnClickListener(v -> {
+                dialog.dismiss();
+                openUrl(res.mirrorUrl != null && !res.mirrorUrl.isEmpty() ? res.mirrorUrl : res.apkUrl);
+            });
+
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            lp1.rightMargin = dp(10);
+            btnBar.addView(ghBtn, lp1);
+            btnBar.addView(mirrorBtn, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        } else {
+            TextView repoBtn = text("打开 GitHub", 14f, ink, true);
+            repoBtn.setGravity(Gravity.CENTER);
+            repoBtn.setBackground(new RippleDrawable(
+                    ColorStateList.valueOf(rippleColor),
+                    roundRect(pillBg, 999, 0, 0),
+                    roundRect(0xffffffff, 999, 0, 0)));
+            repoBtn.setClickable(true);
+            repoBtn.setFocusable(true);
+            repoBtn.setOnClickListener(v -> {
+                dialog.dismiss();
+                openUrl(res.ok ? UpdateChecker.REPO_URL : UpdateChecker.RELEASES_URL);
+            });
+
+            TextView closeBtn = text("知道了", 14f, onAccent, true);
+            closeBtn.setGravity(Gravity.CENTER);
+            closeBtn.setBackground(new RippleDrawable(
+                    ColorStateList.valueOf(0x33ffffff),
+                    roundRect(accent, 999, 0, 0),
+                    roundRect(0xffffffff, 999, 0, 0)));
+            closeBtn.setClickable(true);
+            closeBtn.setFocusable(true);
+            closeBtn.setOnClickListener(v -> dialog.dismiss());
+
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            lp1.rightMargin = dp(10);
+            btnBar.addView(repoBtn, lp1);
+            btnBar.addView(closeBtn, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        }
+        box.addView(btnBar, barLp);
+
+        dialog.setContentView(box);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.min(dp(356), getResources().getDisplayMetrics().widthPixels - dp(40));
+            win.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+            win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            win.setDimAmount(0.45f);
+        }
+        confirmDialog = dialog;
+        dialog.show();
+    }
+
     private void confirmRestart(boolean framework) {
         if (confirmDialog != null && confirmDialog.isShowing()) confirmDialog.dismiss();
         String title = framework ? "软重启 Android" : "重启系统界面";
@@ -1357,7 +1544,7 @@ public final class MainActivity extends Activity {
         appName.setLetterSpacing(-0.02f);
         titleWrap.addView(appName);
 
-        TextView verBadge = chip("v1.0", accentContainer, accent);
+        TextView verBadge = chip("v" + UpdateChecker.getCurrentVersionName(this), accentContainer, accent);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-2, -2);
         vlp.leftMargin = dp(10);
         titleWrap.addView(verBadge, vlp);
@@ -1449,6 +1636,17 @@ public final class MainActivity extends Activity {
         addTierSelectorSection(topCard);
         topCard.addView(makeDivider());
         addAdvancedDrawer(topCard);
+
+        // Card 3: About & Updates
+        LinearLayout aboutCard = card("关于与更新");
+        updateBadge = chip("立即检查", pillBg, ink);
+        addActionRow(aboutCard, "检查更新",
+                "当前 v" + UpdateChecker.getCurrentVersionName(this) + " · 优先走大陆直连 CDN（手动检测，零后台耗电）",
+                updateBadge, this::triggerUpdateCheck);
+        aboutCard.addView(makeDivider());
+        addActionRow(aboutCard, "GitHub 项目主页",
+                "github.com/Lcmagi/FoldNav · GPL-3.0 开源",
+                chip("打开", pillBg, secondary), () -> openUrl(UpdateChecker.REPO_URL));
 
         TextView footer = text("LSPosed 勾选「系统界面」与「系统框架」· 全局双 RRO 已内置由本应用统一管理", 12, muted, false);
         footer.setGravity(Gravity.CENTER);

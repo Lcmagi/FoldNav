@@ -1,6 +1,6 @@
 # FoldNav
 
-面向 **Xiaomi 18 Fold（`lhasa` / HyperOS 4 / Android API 35+）** 展开内屏的界面优化模块，现已将 **LSPosed 模块**与**内屏全局状态栏高度 KernelSU 静态 RRO（内置竖/横屏双预设）**整合为单一应用（**v1.0**），无需单独下载刷入额外 ZIP 包。
+面向 **Xiaomi 18 Fold（`lhasa` / HyperOS 4 / Android API 35+）** 展开内屏的界面优化模块，现已将 **LSPosed 模块**与**内屏全局状态栏高度 KernelSU 静态 RRO（内置竖/横屏双预设）**整合为单一应用（**v1.1**），无需单独下载刷入额外 ZIP 包。
 
 ## 主要功能
 
@@ -16,15 +16,9 @@ FoldNav 聚焦解决小米 18 Fold 展开内屏的两项核心痛点：
 - **竖屏挖孔安全区同步 + 超级岛对齐**：勾选「系统框架」后，仅在内屏竖屏（`ROTATION_0`）下将 `DisplayCutout.safeInsetTop` 同步对齐到竖屏档位，解决酷安等遵循 `displayCutout` 的应用竖屏顶栏压字问题（保留竖屏挖孔宽度 `164 px`、横屏右侧 `140 px` 避让与外屏 `126 px` 原样不动）；同时自动居中对齐超级岛悬浮胶囊。
 - **防配置分裂互锁**：开启全局 RRO 模块后自动锁定「调整内屏四向布局」，运行时自动按生效 RRO 高度对齐，避免系统界面与应用高度错位。
 
-> 附带原生深浅色自适应设置界面，右上角悬浮菜单支持「重启系统界面（约 2 秒）」与「软重启 Android（切换高度档位时使用）」，并实时显示状态栏高度、底占位、全局 RRO 与内外屏方向。
+> 附带原生深浅色自适应设置界面，右上角悬浮菜单支持「重启系统界面（约 2 秒）」与「软重启 Android（切换高度档位时使用）」；底部内置手动**检查更新**（优先走中国大陆直连 `jsDelivr CDN` 与 `gh-proxy` 镜像下载，自动回退 GitHub API，零后台耗电）与 GitHub 仓库入口。
 
-## 效果与界面预览
-
-### 原厂默认 vs FoldNav 紧凑档（横屏 UI 占位实机对比）
-
-![原厂默认 vs FoldNav 紧凑档对比](docs/screenshots/compare.png)
-
-### 应用界面（v1.0）
+## 界面预览
 
 | 主界面与旋转建议 | 内屏状态栏收窄与 4 档联动卡片 |
 | :---: | :---: |
@@ -35,8 +29,8 @@ FoldNav 聚焦解决小米 18 Fold 展开内屏的两项核心痛点：
 ### 1. 前置设置（保留旋转建议的关键）
 进入 **系统设置 → 桌面 → 系统导航方式 → 全面屏手势**，**关闭系统自带的「隐藏手势提示线」**（保持系统侧小白条开启，否则系统不会触发旋转建议；视觉隐藏与去底部留白交由 FoldNav 处理）。
 
-### 2. 安装与启用 FoldNav v1.0
-1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-v1.0.apk` 并安装。
+### 2. 安装与启用 FoldNav v1.1
+1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-v1.1.apk` 并安装。
 2. 在 **LSPosed** 中启用 `FoldNav`，作用域勾选：
    - **「系统界面」（`com.android.systemui`）**（必需）
    - **「系统框架」（`android`）**（推荐：用于同步内屏竖屏挖孔安全区，避免酷安等应用竖屏顶栏压字）
@@ -89,17 +83,19 @@ FoldNav 聚焦解决小米 18 Fold 展开内屏的两项核心痛点：
 
 ```text
 .
-├── AndroidManifest.xml          # FoldNav v1.0 清单（包名 local.foldnav）
+├── AndroidManifest.xml          # FoldNav v1.1 清单（包名 local.foldnav）
 ├── FoldNav.java                 # SystemUI 与 system_server 轻量 Hook 逻辑
 ├── ConfigProvider.java          # 仅限 SystemUI 读取的跨进程配置提供者
 ├── KsuModuleManager.java        # 内置 KernelSU 双静态 RRO 模块部署与挂载管理
-├── MainActivity.java            # 深浅色自适应原生界面（4 档联动卡片 + 可折叠高级微调）
+├── UpdateChecker.java           # 大陆直连 CDN + GitHub API 多源手动检查更新
+├── MainActivity.java            # 深浅色自适应原生界面（4 档联动卡片 + 高级微调 + 关于与更新）
+├── update.json                  # 在线版本清单与大陆下载镜像配置
 ├── assets/xposed_init           # Xposed 入口声明
 ├── res/                         # 图标、主题样式与默认作用域（SystemUI + 系统框架）
 ├── rro-overlay/                 # 静态 RRO 模板参考源码
 ├── ksu-module/                  # KernelSU 模块脚本参考源码
 ├── scripts/build.ps1            # PowerShell 可复现构建脚本（含 RRO 构建缓存）
-└── docs/screenshots/            # 实机界面与占位对比截图
+└── docs/screenshots/            # 实机界面截图
 ```
 
 ## 自行编译

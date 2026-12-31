@@ -1,0 +1,9 @@
+{
+  "versionCode": 11,
+  "versionName": "1.1",
+  "tag": "v1.1",
+  "releaseUrl": "https://github.com/Lcmagi/FoldNav/releases/tag/v1.1",
+  "apkUrl": "https://github.com/Lcmagi/FoldNav/releases/download/v1.1/FoldNav-v1.1.apk",
+  "mirrorUrl": "https://hk.gh-proxy.com/https://github.com/Lcmagi/FoldNav/releases/download/v1.1/FoldNav-v1.1.apk",
+  "notes": "新增应用内手动检查更新（支持大陆直连 jsDelivr CDN 与 hk.gh-proxy 镜像下载，零后台耗电）与 GitHub 仓库入口。"
+}

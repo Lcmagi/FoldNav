@@ -151,7 +151,7 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 Write-Host "[4/7] Compiling Java sources..."
 $rjava = Get-ChildItem -Recurse "$build\app\gen" -Filter 'R.java' | Select-Object -ExpandProperty FullName
-& $JavacExe --release 17 -encoding UTF-8 -cp "$AndroidJar;$XposedApiJar" -d "$build\app\classes" "$root\FoldNav.java" "$root\ConfigProvider.java" "$root\KsuModuleManager.java" "$root\MainActivity.java" $rjava
+& $JavacExe --release 17 -encoding UTF-8 -cp "$AndroidJar;$XposedApiJar" -d "$build\app\classes" "$root\FoldNav.java" "$root\ConfigProvider.java" "$root\KsuModuleManager.java" "$root\UpdateChecker.java" "$root\MainActivity.java" $rjava
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "[5/7] Dexing with D8..."
