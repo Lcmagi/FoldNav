@@ -1,9 +1,9 @@
 {
-  "versionCode": 13,
-  "versionName": "1.3",
-  "tag": "v1.3",
-  "releaseUrl": "https://github.com/Lcmagi/FoldNav/releases/tag/v1.3",
-  "apkUrl": "https://github.com/Lcmagi/FoldNav/releases/download/v1.3/FoldNav-v1.3.apk",
-  "mirrorUrl": "https://hk.gh-proxy.com/https://github.com/Lcmagi/FoldNav/releases/download/v1.3/FoldNav-v1.3.apk",
-  "notes": "1. 新增外屏状态栏借位收窄（88/76/64 px），保持外屏时间与居中挖孔/超级岛齐平，大幅收缩应用额头留白；2. 旋转建议改为独立开关，并在 system_server 内存接管折叠屏默认开关（纯新机免敲命令、零数据库残留）；3. 模块总开关关闭时联动卸载 KernelSU 高度模块并停用全部功能，新装全功能默认关闭且首次开启弹关键提示；4. ⚙ 设置新增「一键彻底还原原厂」，卸载前免指令一键清理模块与残留键值。"
+  "versionCode": 14,
+  "versionName": "1.4",
+  "tag": "v1.4",
+  "releaseUrl": "https://github.com/Lcmagi/FoldNav/releases/tag/v1.4",
+  "apkUrl": "https://github.com/Lcmagi/FoldNav/releases/download/v1.4/FoldNav-v1.4.apk",
+  "mirrorUrl": "https://hk.gh-proxy.com/https://github.com/Lcmagi/FoldNav/releases/download/v1.4/FoldNav-v1.4.apk",
+  "notes": "1. 采用 Fluent 2 × Miuix 设计语言重构双标签页结构（导航与旋转 / 状态栏收窄），移除冗余锁定开关并精简文案，内外屏一屏直达；2. 新增运行环境自动自检（自动检测系统隐藏手势提示线、LSPosed 系统界面/系统框架、KernelSU/Root 与旧版模块）；3. 新增前台轻量自动检查更新（每 24 小时打开应用时走大陆 CDN 静默检测，零后台耗电，发现新版本顶部温和提醒）。"
 }

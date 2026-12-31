@@ -1,6 +1,6 @@
 # FoldNav
 
-面向 **Xiaomi 18 Fold（`lhasa` / HyperOS 4 / Android API 35+）** 展开内屏与外屏的界面优化模块，已将 **LSPosed 模块**与**全局状态栏高度 KernelSU 静态 RRO（内屏竖/横屏 + 可选外屏借位预设）**整合为单一应用（**v1.3**），无需单独刷入额外 ZIP 包。
+面向 **Xiaomi 18 Fold（`lhasa` / HyperOS 4 / Android API 35+）** 展开内屏与外屏的界面优化模块，已将 **LSPosed 模块**与**全局状态栏高度 KernelSU 静态 RRO（内屏竖/横屏 + 可选外屏借位预设）**整合为单一应用（**v1.4**），无需单独刷入额外 ZIP 包。
 
 ## 主要功能
 
@@ -18,7 +18,7 @@ FoldNav 聚焦解决小米 18 Fold 的两项核心痛点：
 - **竖屏挖孔安全区同步 + 超级岛对齐**：勾选「系统框架」后，仅在竖屏（`ROTATION_0`）下将 `DisplayCutout.safeInsetTop` 同步对齐到激活的 RRO 高度，解决酷安等遵循 `displayCutout` 的应用竖屏顶栏压字问题（保留硬件挖孔几何定义不动）；同时自动居中对齐内屏超级岛悬浮胶囊。
 - **总开关一关全关 + 首次开启提示**：新装默认所有功能关闭，首次开启核心功能时弹出前置/风险提醒；关闭「启用 FoldNav」总开关将自动联动卸载 KernelSU 高度模块并停用全部功能。
 
-> 附带原生深浅色自适应设置界面：右上角**齿轮图标**内置**主题设置（跟随系统 / 浅色 / 深色）**、**语言设置（跟随系统 / 简体中文 / English）**、**手动检查更新**（优先走中国大陆直连 `jsDelivr CDN` 与 `gh-proxy` 镜像下载，自动回退 GitHub API，零后台耗电）、**一键彻底还原原厂**（卸载前免输指令一键清理 KSU 模块与残留键值）与 GitHub 仓库入口；右上角**电源图标**支持「重启系统界面（约 2 秒）」与「软重启 Android」。
+> 采用 **Fluent 2 × Miuix** 精简双标签页结构（**导航与旋转** / **状态栏收窄**），内屏与外屏均可一屏直达；内置**运行环境自动自检**（自动识别系统手势提示线、LSPosed 系统界面/系统框架、KernelSU/Root 与旧版模块）与**前台轻量自动检查更新**（每 24 小时打开应用时走中国大陆直连 `jsDelivr CDN` 静默检测，零后台耗电）；右上角**齿轮图标**内置主题/语言切换、环境自检状态、自动更新开关与**一键彻底还原原厂**。
 
 ## 界面预览
 
@@ -31,8 +31,8 @@ FoldNav 聚焦解决小米 18 Fold 的两项核心痛点：
 ### 1. 前置设置（保留旋转建议的关键）
 进入 **系统设置 → 桌面 → 系统导航方式 → 全面屏手势**，**关闭系统自带的「隐藏手势提示线」**（保持系统侧小白条开启，否则系统不会触发旋转建议；视觉隐藏与去底部留白交由 FoldNav 处理）。
 
-### 2. 安装与启用 FoldNav v1.3
-1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-v1.3.apk` 并安装（v1.2 用户可在应用内「⚙ 设置 → 检查更新」直连更新）。
+### 2. 安装与启用 FoldNav v1.4
+1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-v1.4.apk` 并安装（v1.2/v1.3 用户可在应用内「⚙ 设置 → 检查更新」直连更新）。
 2. 在 **LSPosed** 中启用 `FoldNav`，作用域勾选：
    - **「系统界面」（`com.android.systemui`）**（必需）
    - **「系统框架」（`android`）**（推荐：用于内存接管折叠屏旋转建议默认开关，以及同步竖屏挖孔安全区避免顶栏压字）
@@ -87,7 +87,7 @@ FoldNav 聚焦解决小米 18 Fold 的两项核心痛点：
 
 ```text
 .
-├── AndroidManifest.xml          # FoldNav v1.3 清单（包名 local.foldnav）
+├── AndroidManifest.xml          # FoldNav v1.4 清单（包名 local.foldnav）
 ├── FoldNav.java                 # SystemUI 与 system_server 轻量 Hook 逻辑
 ├── ConfigProvider.java          # 仅限 SystemUI 读取的跨进程配置提供者
 ├── KsuModuleManager.java        # 内置 KernelSU 双静态 RRO 模块部署与挂载管理

@@ -34,16 +34,18 @@ final class KsuModuleManager {
         final boolean rootGranted;
         final boolean ksuAvailable;
         final boolean installed;
+        final boolean legacyInstalled;
         final int configuredPort;
         final int configuredLand;
         final boolean configuredOuterEnabled;
         final int configuredOuter;
 
-        State(boolean rootGranted, boolean ksuAvailable, boolean installed,
+        State(boolean rootGranted, boolean ksuAvailable, boolean installed, boolean legacyInstalled,
               int configuredPort, int configuredLand, boolean configuredOuterEnabled, int configuredOuter) {
             this.rootGranted = rootGranted;
             this.ksuAvailable = ksuAvailable;
             this.installed = installed;
+            this.legacyInstalled = legacyInstalled;
             this.configuredPort = configuredPort;
             this.configuredLand = configuredLand;
             this.configuredOuterEnabled = configuredOuterEnabled;
@@ -118,7 +120,8 @@ final class KsuModuleManager {
 
     static State queryState() {
         String cmd = "if [ -x /data/adb/ksud ]; then echo KSU=1; else echo KSU=0; fi; "
-                + "INST=0; CFG_P=-1; CFG_L=-1; CFG_OE=-1; CFG_O=-1; "
+                + "INST=0; LEGACY=0; CFG_P=-1; CFG_L=-1; CFG_OE=-1; CFG_O=-1; "
+                + "if [ -d /data/adb/modules/" + LEGACY_MOD_ID + " ] && [ ! -f /data/adb/modules/" + LEGACY_MOD_ID + "/remove ]; then LEGACY=1; fi; "
                 + "if [ -f /data/adb/foldnav_innerbar.conf ]; then "
                 + "  . /data/adb/foldnav_innerbar.conf 2>/dev/null; "
                 + "  [ \"$ENABLED\" = \"1\" ] && INST=1; "
@@ -146,15 +149,16 @@ final class KsuModuleManager {
                 + "  fi; "
                 + "done; "
                 + "[ \"$CFG_OE\" = \"-1\" ] && CFG_OE=0; "
-                + "echo INST=$INST; echo CFG_P=$CFG_P; echo CFG_L=$CFG_L; echo CFG_OE=$CFG_OE; echo CFG_O=$CFG_O";
+                + "echo INST=$INST; echo LEGACY=$LEGACY; echo CFG_P=$CFG_P; echo CFG_L=$CFG_L; echo CFG_OE=$CFG_OE; echo CFG_O=$CFG_O";
         ExecOut out = runSu(cmd, 10);
-        if (!out.ok) return new State(false, false, false, -1, -1, false, -1);
-        boolean ksu = false, inst = false, outerEn = false;
+        if (!out.ok) return new State(false, false, false, false, -1, -1, false, -1);
+        boolean ksu = false, inst = false, legacy = false, outerEn = false;
         int cfgP = -1, cfgL = -1, cfgO = -1;
         for (String line : out.output.split("\n")) {
             line = line.trim();
             if ("KSU=1".equals(line)) ksu = true;
             else if ("INST=1".equals(line)) inst = true;
+            else if ("LEGACY=1".equals(line)) legacy = true;
             else if ("CFG_OE=1".equals(line)) outerEn = true;
             else if (line.startsWith("CFG_P=")) {
                 try { cfgP = Integer.parseInt(line.substring(6).trim()); } catch (NumberFormatException ignored) {}
@@ -164,7 +168,7 @@ final class KsuModuleManager {
                 try { cfgO = Integer.parseInt(line.substring(6).trim()); } catch (NumberFormatException ignored) {}
             }
         }
-        return new State(true, ksu, inst, cfgP, cfgL, outerEn, cfgO);
+        return new State(true, ksu, inst, legacy, cfgP, cfgL, outerEn, cfgO);
     }
 
     static Result factoryRestore() {
@@ -319,7 +323,7 @@ final class KsuModuleManager {
         int vc = portH * 1000 + landH;
         String moduleProp = "id=" + MOD_ID + "\n"
                 + "name=FoldNav 全局状态栏高度 (RRO)\n"
-                + "version=v1.3-p" + portH + "-l" + landH + (outerEnable ? ("-o" + outerH) : "") + "\n"
+                + "version=v1.4-p" + portH + "-l" + landH + (outerEnable ? ("-o" + outerH) : "") + "\n"
                 + "versionCode=" + vc + "\n"
                 + "author=Lcmagi\n"
                 + "description=Managed by FoldNav app. Static RROs: inner portrait=" + portH

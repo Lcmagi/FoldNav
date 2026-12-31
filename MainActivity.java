@@ -88,12 +88,22 @@ public final class MainActivity extends Activity {
     private LinearLayout page, hero;
     private TextView heroTitle, heroSub, heroActionBtn;
     private TextView chipTop, chipBottom, chipRro, chipScreen;
-    private TextView rotationHint, ksuDesc, layoutDesc, layoutLockBadge;
+    private TextView rotationHint, ksuDesc;
 
-    private LinearLayout ksuRow, layoutRow, tierSection, outerSection, outerPresetRow, advToggleRow, advPanel;
-    private LinearLayout rotationSection, rotationScopeTrack, hideRow, clearRow, topCardBox;
-    private Switch masterSwitch, rotationSwitch, hideSwitch, clearSwitch, ksuSwitch, layoutSwitch, outerSwitch;
+    private LinearLayout ksuRow, tierSection, outerSection, outerPresetRow, advToggleRow, advPanel;
+    private LinearLayout rotationSection, rotationScopeTrack, hideRow, clearRow, navCardBox, topCardBox;
+    private LinearLayout updateBanner, envBanner;
+    private TextView updateBannerText, envBannerText;
+    private Switch masterSwitch, rotationSwitch, hideSwitch, clearSwitch, ksuSwitch, outerSwitch;
     private TextView tierSummaryHint, outerDesc, advToggleLabel, advCustomBadge, advChevron;
+
+    private final TextView[] tabViews = new TextView[2];
+    private int currentTab = 0; // 0 = Nav & Rotation, 1 = Status Bar Compact
+    private boolean ksuProbed;
+    private boolean rootGrantedState;
+    private boolean ksuAvailableState;
+    private boolean legacyModuleInstalled;
+    private UpdateChecker.CheckResult pendingUpdateResult;
 
     private final LinearLayout[] tierCards = new LinearLayout[TIERS.length];
     private final TextView[] tierTitles = new TextView[TIERS.length];
@@ -166,48 +176,50 @@ public final class MainActivity extends Activity {
         }
 
         if (dark) {
-            canvas = 0xff0d1114;
-            cardBg = 0xff161b20;
-            cardStroke = 0xff232b33;
-            pillBg = 0xff20272f;
+            // Fluent 2 Sculpted Obsidian Mica
+            canvas = 0xff0a0d12;
+            cardBg = 0xff181c25;
+            cardStroke = 0xff262d3b;
+            pillBg = 0xff11151d;
             accent = 0xff34d399;
-            accentContainer = 0xff132e25;
-            accentStroke = 0xff1e4739;
+            accentContainer = 0xff112b22;
+            accentStroke = 0xff1d4638;
             amberAccent = 0xfffbbf24;
-            amberContainer = 0xff2d2312;
-            amberStroke = 0xff4a3717;
+            amberContainer = 0xff282012;
+            amberStroke = 0xff473618;
             dangerInk = 0xfff87171;
-            popupBg = 0xf21c2229;
-            popupStroke = 0x29ffffff;
+            popupBg = 0xf51c212c;
+            popupStroke = 0x26ffffff;
             ink = 0xfff1f5f9;
             onAccent = 0xff052e20;
             secondary = 0xff94a3b8;
             muted = 0xff64748b;
-            divider = 0xff222931;
-            rippleColor = 0x26ffffff;
-            switchOffTrack = 0xff2d3742;
+            divider = 0xff232a36;
+            rippleColor = 0x22ffffff;
+            switchOffTrack = 0xff2a3241;
             thumbColor = 0xffffffff;
         } else {
-            canvas = 0xfff3f6f8;
+            // Fluent 2 Airy Silk Light
+            canvas = 0xfff4f7fa;
             cardBg = 0xffffffff;
-            cardStroke = 0xffe5ebf0;
-            pillBg = 0xffebf0f4;
+            cardStroke = 0xffe4eaf1;
+            pillBg = 0xfff0f4f8;
             accent = 0xff0d7a63;
-            accentContainer = 0xffe1f3ec;
-            accentStroke = 0xffbfe4d5;
+            accentContainer = 0xffe2f4ed;
+            accentStroke = 0xffbde3d4;
             amberAccent = 0xffb45309;
             amberContainer = 0xfffef3c7;
             amberStroke = 0xfffde68a;
             dangerInk = 0xffdc2626;
             popupBg = 0xfaffffff;
             popupStroke = 0xffdde5ec;
-            ink = 0xff111920;
+            ink = 0xff101820;
             onAccent = 0xffffffff;
-            secondary = 0xff5b6772;
-            muted = 0xff86939e;
-            divider = 0xffeceff2;
-            rippleColor = 0x18000000;
-            switchOffTrack = 0xffd2dae2;
+            secondary = 0xff5a6672;
+            muted = 0xff8492a0;
+            divider = 0xffedf1f5;
+            rippleColor = 0x14000000;
+            switchOffTrack = 0xffd0d9e2;
             thumbColor = 0xffffffff;
         }
     }
@@ -414,8 +426,8 @@ public final class MainActivity extends Activity {
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView t = text(tr("启用 FoldNav", "Enable FoldNav"), 15.5f, ink, true);
-        TextView d = text(tr("模块总开关，关闭将一并停用全部功能（含 KernelSU 高度模块）",
-                "Master switch; turning off disables all features including KernelSU RRO"), 12.5f, secondary, false);
+        TextView d = text(tr("模块总开关 · 关闭时一并停用全部功能与高度模块",
+                "Master switch · Turning off disables all features & RRO"), 12.5f, secondary, false);
         d.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
         dlp.topMargin = dp(2);
@@ -592,59 +604,6 @@ public final class MainActivity extends Activity {
         ksuRow.addView(texts, textLp);
         ksuRow.addView(ksuSwitch, new LinearLayout.LayoutParams(-2, -2));
         parent.addView(ksuRow, -1, -2);
-    }
-
-    private void addInterlockedLayoutRow(LinearLayout parent) {
-        layoutRow = new LinearLayout(this);
-        layoutRow.setOrientation(LinearLayout.HORIZONTAL);
-        layoutRow.setGravity(Gravity.CENTER_VERTICAL);
-        layoutRow.setPadding(dp(20), dp(14), dp(18), dp(14));
-        layoutRow.setClickable(true);
-        layoutRow.setFocusable(true);
-        layoutRow.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 16, 0, 0)));
-
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-
-        LinearLayout titleLine = new LinearLayout(this);
-        titleLine.setOrientation(LinearLayout.HORIZONTAL);
-        titleLine.setGravity(Gravity.CENTER_VERTICAL);
-        TextView t = text(tr("调整内屏四向布局", "Adjust Inner 4-Way Layout"), 15.5f, ink, true);
-        layoutLockBadge = chip(tr("已由 KSU 模块锁定", "Locked by KSU"), accentContainer, accent);
-        layoutLockBadge.setVisibility(View.GONE);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
-        blp.leftMargin = dp(8);
-        titleLine.addView(t);
-        titleLine.addView(layoutLockBadge, blp);
-
-        layoutDesc = text("", 12.5f, secondary, false);
-        layoutDesc.setLineSpacing(dp(2), 1f);
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
-        dlp.topMargin = dp(3);
-        texts.addView(titleLine);
-        texts.addView(layoutDesc, dlp);
-
-        layoutSwitch = modernSwitch(prefs.getBoolean("experimentalLayout", false));
-        layoutSwitch.setOnCheckedChangeListener((view, checked) -> {
-            if (suppressEvents) return;
-            if (isLayoutLocked()) {
-                suppressEvents = true;
-                layoutSwitch.setChecked(true);
-                suppressEvents = false;
-                return;
-            }
-            save(prefs.edit().putBoolean("experimentalLayout", checked));
-        });
-        layoutRow.setOnClickListener(v -> {
-            if (!isLayoutLocked()) layoutSwitch.toggle();
-        });
-
-        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, -2, 1f);
-        textLp.rightMargin = dp(14);
-        layoutRow.addView(texts, textLp);
-        layoutRow.addView(layoutSwitch, new LinearLayout.LayoutParams(-2, -2));
-        parent.addView(layoutRow, -1, -2);
     }
 
     private void addTierSelectorSection(LinearLayout parent) {
@@ -1135,16 +1094,16 @@ public final class MainActivity extends Activity {
         if (rotationHint != null) {
             if (!rotOn) {
                 rotationHint.setText(tr(
-                        "独立控制折叠屏旋转建议开关（零数据库残留），需保持系统小白条逻辑开启",
-                        "Standalone rotation suggestion toggle (zero DB residue); keep system pill indicator enabled"));
+                        "独立开关 · 零数据库残留",
+                        "Standalone toggle · Zero DB residue"));
             } else if (scope == 1) {
                 rotationHint.setText(tr(
-                        "仅内屏启用，合盖瞬间同步销毁按钮，避免拖慢切外屏",
-                        "Inner screen only; instantly hides button on fold to avoid cover-screen delay"));
+                        "仅内屏启用 · 合盖秒毁防切屏卡顿",
+                        "Inner only · Instant hide on fold"));
             } else {
                 rotationHint.setText(tr(
-                        "内外屏均允许弹出系统旋转建议按钮",
-                        "Enabled on both inner and cover displays"));
+                        "内外屏均允许弹出旋转建议",
+                        "Enabled on both displays"));
             }
         }
     }
@@ -1389,6 +1348,10 @@ public final class MainActivity extends Activity {
                 activePortRro = KsuModuleManager.getActivePortRroHeight(this);
                 activeLandRro = KsuModuleManager.getActiveLandRroHeight(this);
                 activeOuterRro = KsuModuleManager.getActiveOuterRroHeight(this);
+                ksuProbed = true;
+                rootGrantedState = st.rootGranted;
+                ksuAvailableState = st.ksuAvailable;
+                legacyModuleInstalled = st.legacyInstalled;
                 if (st.rootGranted) {
                     ksuModuleInstalled = st.installed;
                     ksuConfiguredPort = st.configuredPort;
@@ -1441,7 +1404,6 @@ public final class MainActivity extends Activity {
         if (hideSwitch != null) hideSwitch.setChecked(master && prefs.getBoolean("hide", false));
         if (clearSwitch != null) clearSwitch.setChecked(master && prefs.getBoolean("clear", false));
         if (ksuSwitch != null) ksuSwitch.setChecked(isKsuDesired());
-        if (layoutSwitch != null) layoutSwitch.setChecked(master && (isLayoutLocked() || prefs.getBoolean("experimentalLayout", false)));
         if (outerSwitch != null) outerSwitch.setChecked(isKsuDesired() && getSelectedOuterEnabled());
         int p = getSelectedPortHeight();
         int l = getSelectedLandHeight();
@@ -1500,33 +1462,17 @@ public final class MainActivity extends Activity {
             if (ksuOn) {
                 String name = tierDisplayName(portH, landH, portPad, landPad);
                 boolean pending = activePortRro != portH || getEffectiveActiveLandRro() != landH;
-                boolean needFrameworkScope = (!pending && activePortRro > 0 && activePortRro < 140
-                        && lastPortraitCutoutTop > activePortRro)
-                        || (activeOuterRro > 0 && activeOuterRro < 126 && lastOuterCutoutTop > activeOuterRro);
-                if (needFrameworkScope) {
-                    int mismatch = lastOuterCutoutTop > activeOuterRro && activeOuterRro > 0
-                            ? lastOuterCutoutTop : lastPortraitCutoutTop;
-                    tierSummaryHint.setTextColor(amberAccent);
-                    tierSummaryHint.setText(enMode
-                            ? ("Note: Portrait cutout inset is still " + mismatch
-                               + " px. Enable System Framework (android) in LSPosed and soft-reboot to prevent toolbar overlap.")
-                            : ("提示：检测到竖屏挖孔避让仍为 " + mismatch
-                               + " px，请在 LSPosed 勾选「系统框架」并软重启，避免应用竖屏顶栏压字。"));
-                } else {
-                    tierSummaryHint.setTextColor(pending ? amberAccent : secondary);
-                    tierSummaryHint.setText(enMode
-                            ? ("Inner: " + name + " (P " + portH + " / L " + landH
-                               + " px, offset " + portPad + " / " + landPad + " px)"
-                               + (pending ? " · Soft reboot required" : ""))
-                            : ("内屏当前：" + name + "（竖 " + portH + " / 横 " + landH
-                               + " px，顶距 " + portPad + " / " + landPad + " px）"
-                               + (pending ? " · 待软重启生效" : "")));
-                }
+                tierSummaryHint.setTextColor(pending ? amberAccent : secondary);
+                tierSummaryHint.setText(enMode
+                        ? ("Selected: " + name + " (P " + portH + " / L " + landH + " px)"
+                           + (pending ? " · Soft reboot required" : ""))
+                        : ("当前：" + name + "（竖 " + portH + " / 横 " + landH + " px）"
+                           + (pending ? " · 待软重启生效" : "")));
             } else {
                 tierSummaryHint.setTextColor(muted);
                 tierSummaryHint.setText(tr(
-                        "未开启上方 KernelSU 模块时，档位仅作用于系统界面，无法改动绝大多数应用顶部状态栏区域的实际占用空间。",
-                        "Without the KernelSU module above, presets only apply to SystemUI and cannot change most apps' actual top status bar inset."));
+                        "开启上方 KernelSU 模块后即可切换档位并全局生效",
+                        "Enable the KernelSU module above to apply globally"));
             }
         }
 
@@ -1770,43 +1716,100 @@ public final class MainActivity extends Activity {
         updateRotationUI();
         if (ksuDesc != null) {
             if (ksuBusy) {
-                ksuDesc.setText(tr("正在通过 Root 部署并同步 KernelSU 双静态 RRO 模块…",
-                        "Deploying dual KernelSU static RROs via Root…"));
+                ksuDesc.setText(tr("正在部署 KernelSU 静态 RRO 模块…", "Deploying KernelSU static RROs…"));
             } else if (ksuOn) {
                 ksuDesc.setText(tr(
-                        "已托管 KernelSU 静态 RRO（内屏 sw550dp + 可选外屏，不动硬件挖孔），已自动锁定下方布局开关。",
-                        "Managed static RROs (inner sw550dp + optional cover; hardware cutouts untouched). Layout switch locked below."));
+                        "已托管内屏与可选外屏静态 RRO · 自动对齐挖孔安全区与超级岛",
+                        "Managed static RROs · Auto-syncs cutout safe inset & Super Island"));
             } else {
                 ksuDesc.setText(tr(
-                        "未开启此模块时，仅能调整系统状态栏显示与顶距，无法改动绝大多数应用顶部状态栏区域的实际占用空间（仍保留原厂 140 px）。",
-                        "When off, most apps still reserve the stock 140 px top status bar height."));
+                        "开启后可全局压缩所有应用顶部状态栏占用（原厂 140 px）",
+                        "Enable to shrink top status bar inset globally across all apps"));
             }
         }
 
-        if (layoutSwitch != null && layoutRow != null && layoutLockBadge != null && layoutDesc != null) {
-            suppressEvents = true;
-            if (locked) {
-                layoutSwitch.setChecked(true);
-                layoutSwitch.setEnabled(false);
-                layoutSwitch.setAlpha(0.55f);
-                layoutRow.setClickable(false);
-                layoutLockBadge.setVisibility(View.VISIBLE);
-                layoutDesc.setText(tr(
-                        "静态 RRO 生效期间必须保持开启，用于同步竖/横屏 Insets、控制图标顶距并对齐超级岛。",
-                        "Required while static RRO is active to sync portrait/landscape insets, icon offsets, and Super Island."));
-            } else {
-                layoutSwitch.setEnabled(enabled);
-                layoutSwitch.setAlpha(enabled ? 1f : 0.45f);
-                layoutRow.setClickable(enabled);
-                layoutLockBadge.setVisibility(View.GONE);
-                layoutDesc.setText(tr(
-                        "未开启上方 KernelSU 模块时仅对系统界面生效，无法改变应用顶部状态栏区域的实际占用空间。",
-                        "Only affects SystemUI unless the KernelSU module above is enabled."));
-            }
-            suppressEvents = false;
-        }
-
+        updateEnvironmentBanner();
+        updateTabUI();
         updateVisualState();
+    }
+
+    private boolean isSystemGestureLineHidden() {
+        try {
+            return android.provider.Settings.Global.getInt(getContentResolver(), "hide_gesture_line", 0) == 1;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void updateEnvironmentBanner() {
+        if (envBanner == null || envBannerText == null) return;
+        boolean master = isMasterEnabled();
+        String warn = null;
+        if (master && isRotationEnabled() && isSystemGestureLineHidden()) {
+            warn = tr("环境提示：系统「隐藏手势提示线」已开启，旋转建议无法弹出；请前往 系统设置 → 桌面 → 系统导航方式 关闭。",
+                      "Warning: System 'Hide full screen indicator' is ON. Turn it OFF in System Navigation for rotation suggestions.");
+        } else if (master && ((activePortRro > 0 && activePortRro < 140 && lastPortraitCutoutTop > activePortRro)
+                || (activeOuterRro > 0 && activeOuterRro < 126 && lastOuterCutoutTop > activeOuterRro))) {
+            warn = tr("环境提示：检测到竖屏挖孔避让未同步，请在 LSPosed 勾选「系统框架（android）」并软重启。",
+                      "Warning: Portrait cutout inset not synced. Enable System Framework (android) in LSPosed and soft reboot.");
+        } else if (ksuProbed && legacyModuleInstalled) {
+            warn = tr("环境提示：检测到旧版独立模块 foldnav_innerbar_110，切换任意档位即可自动升级为统一托管。",
+                      "Note: Legacy module foldnav_innerbar_110 detected. Pick any tier to migrate automatically.");
+        } else if (ksuProbed && currentTab == 1 && (!rootGrantedState || !ksuAvailableState)) {
+            warn = !rootGrantedState
+                    ? tr("环境提示：未获取 Root 授权，全局状态栏 RRO 不可用（纯 LSPosed 导航与旋转功能不受影响）。",
+                         "Note: Root not granted; global RRO unavailable (LSPosed navigation & rotation still work).")
+                    : tr("环境提示：未检测到 KernelSU（/data/adb/ksud），全局状态栏 RRO 不可用。",
+                         "Note: KernelSU (/data/adb/ksud) not detected; global RRO unavailable.");
+        }
+        if (warn != null) {
+            envBannerText.setText(warn);
+            envBanner.setVisibility(View.VISIBLE);
+        } else {
+            envBanner.setVisibility(View.GONE);
+        }
+    }
+
+    private void updateTabUI() {
+        for (int i = 0; i < 2; i++) {
+            TextView tab = tabViews[i];
+            if (tab == null) continue;
+            boolean sel = (i == currentTab);
+            if (sel) {
+                tab.setBackground(roundRect(accent, 12, 0, 0));
+                tab.setTextColor(onAccent);
+            } else {
+                tab.setBackground(new RippleDrawable(
+                        ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 12, 0, 0)));
+                tab.setTextColor(secondary);
+            }
+        }
+        if (navCardBox != null) navCardBox.setVisibility(currentTab == 0 ? View.VISIBLE : View.GONE);
+        if (topCardBox != null) topCardBox.setVisibility(currentTab == 1 ? View.VISIBLE : View.GONE);
+    }
+
+    private void maybeRunAutoUpdateCheck() {
+        if (!prefs.getBoolean("autoUpdateCheck", true)) return;
+        long now = System.currentTimeMillis();
+        long last = prefs.getLong("lastAutoUpdateCheckMs", 0L);
+        if (now - last < 24L * 3600_000L) return;
+        prefs.edit().putLong("lastAutoUpdateCheckMs", now).apply();
+        final boolean isEn = enMode;
+        new Thread(() -> {
+            UpdateChecker.CheckResult res = UpdateChecker.check(this, isEn);
+            if (res.ok && res.hasUpdate) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    pendingUpdateResult = res;
+                    if (updateBanner != null && updateBannerText != null) {
+                        updateBannerText.setText(enMode
+                                ? ("New version v" + res.latestVersion + " available · Tap for changelog & download")
+                                : ("发现新版本 v" + res.latestVersion + " · 点击查看更新内容与大陆镜像下载"));
+                        updateBanner.setVisibility(View.VISIBLE);
+                    }
+                });
+            }
+        }).start();
     }
 
     private LinearLayout makePopupItem(String title, String subtitle, int titleColor, int subtitleColor, Runnable onClick) {
@@ -1958,21 +1961,76 @@ public final class MainActivity extends Activity {
             recreate();
         }), s2);
 
+        // Environment Diagnostics strip inside Settings
+        TextView envLabel = text(tr("运行环境自检", "Environment Check"), 13.5f, secondary, true);
+        LinearLayout.LayoutParams t3 = new LinearLayout.LayoutParams(-1, -2);
+        t3.topMargin = dp(16);
+        box.addView(envLabel, t3);
+
+        HorizontalScrollView envScroll = new HorizontalScrollView(this);
+        envScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout envRow = new LinearLayout(this);
+        envRow.setOrientation(LinearLayout.HORIZONTAL);
+        boolean sysUiOk = prefs.getLong("loaded", 0) > 0;
+        boolean fwMismatch = (activePortRro > 0 && activePortRro < 140 && lastPortraitCutoutTop > activePortRro)
+                || (activeOuterRro > 0 && activeOuterRro < 126 && lastOuterCutoutTop > activeOuterRro);
+        boolean pillHidden = isSystemGestureLineHidden();
+        envRow.addView(chip(sysUiOk ? tr("● 系统界面", "● SystemUI") : tr("○ 系统界面未注入", "○ SystemUI"),
+                sysUiOk ? accentContainer : amberContainer, sysUiOk ? accent : amberAccent));
+        LinearLayout.LayoutParams eg = new LinearLayout.LayoutParams(-2, -2);
+        eg.leftMargin = dp(6);
+        envRow.addView(chip(!fwMismatch ? tr("● 系统框架", "● Framework") : tr("! 框架未同步", "! Framework"),
+                !fwMismatch ? accentContainer : amberContainer, !fwMismatch ? accent : amberAccent), eg);
+        LinearLayout.LayoutParams eg2 = new LinearLayout.LayoutParams(-2, -2);
+        eg2.leftMargin = dp(6);
+        boolean ksuOk = ksuProbed && rootGrantedState && ksuAvailableState;
+        envRow.addView(chip(ksuOk ? tr("● KernelSU", "● KernelSU") : tr("○ 无 KSU/Root", "○ No KSU"),
+                ksuOk ? accentContainer : pillBg, ksuOk ? accent : secondary), eg2);
+        LinearLayout.LayoutParams eg3 = new LinearLayout.LayoutParams(-2, -2);
+        eg3.leftMargin = dp(6);
+        envRow.addView(chip(!pillHidden ? tr("● 手势线正常", "● Pill OK") : tr("! 提示线已隐藏", "! Pill Hidden"),
+                !pillHidden ? accentContainer : amberContainer, !pillHidden ? accent : amberAccent), eg3);
+        envScroll.addView(envRow, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams eslp = new LinearLayout.LayoutParams(-1, -2);
+        eslp.topMargin = dp(8);
+        box.addView(envScroll, eslp);
+
         // Divider
         View sep = new View(this);
         sep.setBackgroundColor(divider);
         LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f)));
-        sepLp.topMargin = dp(18);
+        sepLp.topMargin = dp(16);
         sepLp.bottomMargin = dp(6);
         box.addView(sep, sepLp);
+
+        // Auto-check updates toggle row
+        LinearLayout autoUpdRow = new LinearLayout(this);
+        autoUpdRow.setOrientation(LinearLayout.HORIZONTAL);
+        autoUpdRow.setGravity(Gravity.CENTER_VERTICAL);
+        autoUpdRow.setPadding(dp(4), dp(8), dp(2), dp(8));
+        LinearLayout autoUpdTexts = new LinearLayout(this);
+        autoUpdTexts.setOrientation(LinearLayout.VERTICAL);
+        autoUpdTexts.addView(text(tr("打开应用时自动检查更新", "Auto-Check Updates on Launch"), 14.5f, ink, true));
+        TextView autoSub = text(tr("每 24 小时静默检查一次 · 零后台耗电", "Once per 24h on open · Zero background drain"), 11.5f, secondary, false);
+        LinearLayout.LayoutParams aslp = new LinearLayout.LayoutParams(-1, -2);
+        aslp.topMargin = dp(2);
+        autoUpdTexts.addView(autoSub, aslp);
+        Switch autoSw = modernSwitch(prefs.getBoolean("autoUpdateCheck", true));
+        autoSw.setOnCheckedChangeListener((v, ch) -> prefs.edit().putBoolean("autoUpdateCheck", ch).apply());
+        LinearLayout.LayoutParams atlp = new LinearLayout.LayoutParams(0, -2, 1f);
+        atlp.rightMargin = dp(10);
+        autoUpdRow.addView(autoUpdTexts, atlp);
+        autoUpdRow.addView(autoSw, new LinearLayout.LayoutParams(-2, -2));
+        autoUpdRow.setOnClickListener(v -> autoSw.toggle());
+        box.addView(autoUpdRow, -1, -2);
 
         // Check for Updates row
         settingsUpdateBadge = chip(checkingUpdate ? tr("检测中…", "Checking…") : tr("检查", "Check"),
                 checkingUpdate ? amberContainer : accentContainer,
                 checkingUpdate ? amberAccent : accent);
         LinearLayout updRow = makeSettingsActionRow(
-                tr("检查更新", "Check for Updates"),
-                tr("大陆直连 CDN 优先 · 手动触发零耗电", "China CDN first · Manual only, zero battery"),
+                tr("立即检查更新", "Check for Updates Now"),
+                tr("大陆直连 CDN 优先 · 自动回退 GitHub", "China CDN first · GitHub fallback"),
                 settingsUpdateBadge, true, this::triggerUpdateCheck);
         box.addView(updRow, -1, -2);
 
@@ -2506,25 +2564,87 @@ public final class MainActivity extends Activity {
         alp.topMargin = dp(12);
         hero.addView(heroActionBtn, alp);
 
-        // Card 1: Rotation Suggestion & Gesture Navigation (Top)
-        LinearLayout navCard = card(tr("旋转建议与手势导航", "Rotation & Gesture Navigation"));
-        addMasterToggleRow(navCard);
-        navCard.addView(makeDivider());
-        addRotationSection(navCard);
-        navCard.addView(makeDivider());
-        hideRow = addChildToggleRow(navCard, tr("隐藏手势横条", "Hide Gesture Pill"),
-                tr("保留旋转建议必需：请保持系统自带「隐藏手势提示线」关闭",
-                   "Required for rotation button: keep system 'Hide full screen indicator' OFF"), "hide", true);
-        navCard.addView(makeDivider());
-        clearRow = addChildToggleRow(navCard, tr("移除底部导航栏占位", "Remove Bottom Nav Inset"),
-                tr("消除底部空白，保留手势触发区与旋转建议链路",
-                   "Removes bottom space while preserving gestures and rotation button"), "clear", false);
+        // Foreground Auto-Update Banner (hidden unless a newer version is found)
+        updateBanner = new LinearLayout(this);
+        updateBanner.setOrientation(LinearLayout.HORIZONTAL);
+        updateBanner.setGravity(Gravity.CENTER_VERTICAL);
+        updateBanner.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor),
+                roundRect(accentContainer, 18, accentStroke, 1),
+                roundRect(0xffffffff, 18, 0, 0)));
+        updateBanner.setPadding(dp(16), dp(12), dp(14), dp(12));
+        updateBanner.setClickable(true);
+        updateBanner.setFocusable(true);
+        updateBanner.setVisibility(View.GONE);
+        updateBannerText = text("", 13f, accent, true);
+        updateBanner.addView(updateBannerText, new LinearLayout.LayoutParams(0, -2, 1f));
+        updateBanner.addView(chip(tr("查看", "View"), accent, onAccent), new LinearLayout.LayoutParams(-2, -2));
+        updateBanner.setOnClickListener(v -> {
+            if (pendingUpdateResult != null) showUpdateDialog(pendingUpdateResult);
+        });
+        LinearLayout.LayoutParams ublp = new LinearLayout.LayoutParams(-1, -2);
+        ublp.topMargin = dp(10);
+        page.addView(updateBanner, ublp);
 
-        // Card 2: Status Bar Compact (Inner & Optional Cover)
-        topCardBox = card(tr("状态栏收窄", "Status Bar Compact"));
+        // Environment Self-Check Warning Banner (hidden when environment is healthy)
+        envBanner = new LinearLayout(this);
+        envBanner.setOrientation(LinearLayout.HORIZONTAL);
+        envBanner.setGravity(Gravity.CENTER_VERTICAL);
+        envBanner.setBackground(roundRect(amberContainer, 18, amberStroke, 1));
+        envBanner.setPadding(dp(16), dp(11), dp(16), dp(11));
+        envBanner.setVisibility(View.GONE);
+        envBannerText = text("", 12.5f, amberAccent, false);
+        envBannerText.setLineSpacing(dp(2), 1f);
+        envBanner.addView(envBannerText, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams eblp = new LinearLayout.LayoutParams(-1, -2);
+        eblp.topMargin = dp(10);
+        page.addView(envBanner, eblp);
+
+        // Fluent 2 × Miuix 2-Tab Segmented Switcher
+        LinearLayout tabTrack = new LinearLayout(this);
+        tabTrack.setOrientation(LinearLayout.HORIZONTAL);
+        tabTrack.setBackground(roundRect(cardBg, 18, cardStroke, 1));
+        tabTrack.setPadding(dp(5), dp(5), dp(5), dp(5));
+        LinearLayout.LayoutParams tblp = new LinearLayout.LayoutParams(-1, -2);
+        tblp.topMargin = dp(14);
+        String[] tabLabels = enMode
+                ? new String[]{"Navigation & Rotation", "Status Bar Compact"}
+                : new String[]{"导航与旋转", "状态栏收窄"};
+        for (int i = 0; i < 2; i++) {
+            final int tabIdx = i;
+            TextView tab = text(tabLabels[i], 14f, secondary, true);
+            tab.setGravity(Gravity.CENTER);
+            tab.setMinHeight(dp(40));
+            tab.setClickable(true);
+            tab.setFocusable(true);
+            tab.setOnClickListener(v -> {
+                if (currentTab == tabIdx) return;
+                currentTab = tabIdx;
+                updateTabUI();
+                updateEnvironmentBanner();
+            });
+            tabViews[i] = tab;
+            tabTrack.addView(tab, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        page.addView(tabTrack, tblp);
+
+        // Tab 0: Rotation Suggestion & Gesture Navigation
+        navCardBox = card(null);
+        addMasterToggleRow(navCardBox);
+        navCardBox.addView(makeDivider());
+        addRotationSection(navCardBox);
+        navCardBox.addView(makeDivider());
+        hideRow = addChildToggleRow(navCardBox, tr("隐藏手势横条", "Hide Gesture Pill"),
+                tr("视觉隐藏小白条 · 保留系统旋转建议链路",
+                   "Hides pill visually while keeping rotation button"), "hide", true);
+        navCardBox.addView(makeDivider());
+        clearRow = addChildToggleRow(navCardBox, tr("移除底部导航栏占位", "Remove Bottom Nav Inset"),
+                tr("收回底部 66 px 空白 · 不影响手势触发",
+                   "Reclaims 66 px bottom space cleanly"), "clear", false);
+
+        // Tab 1: Status Bar Compact (Inner & Optional Cover)
+        topCardBox = card(null);
         addKsuModuleRow(topCardBox);
-        topCardBox.addView(makeDivider());
-        addInterlockedLayoutRow(topCardBox);
         topCardBox.addView(makeDivider());
         addTierSelectorSection(topCardBox);
         topCardBox.addView(makeDivider());
@@ -2533,9 +2653,9 @@ public final class MainActivity extends Activity {
         addAdvancedDrawer(topCardBox);
 
         TextView footer = text(tr(
-                "LSPosed 勾选「系统界面」与「系统框架」· 右上角齿轮可切换主题/语言与检查更新",
-                "Enable SystemUI & System Framework in LSPosed · Tap gear icon for theme, language & updates"),
-                12, muted, false);
+                "LSPosed 勾选「系统界面」与「系统框架」· 右上角齿轮含环境自检与一键还原",
+                "Check SystemUI & Framework in LSPosed · Tap gear for diagnostics & factory restore"),
+                11.5f, muted, false);
         footer.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-1, -2);
         flp.topMargin = dp(18);
@@ -2587,5 +2707,6 @@ public final class MainActivity extends Activity {
         });
         syncControlsFromState();
         refresh();
+        maybeRunAutoUpdateCheck();
     }
 }
