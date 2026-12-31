@@ -1,9 +1,9 @@
 {
-  "versionCode": 14,
-  "versionName": "1.4",
-  "tag": "v1.4",
-  "releaseUrl": "https://github.com/Lcmagi/FoldNav/releases/tag/v1.4",
-  "apkUrl": "https://github.com/Lcmagi/FoldNav/releases/download/v1.4/FoldNav-v1.4.apk",
-  "mirrorUrl": "https://hk.gh-proxy.com/https://github.com/Lcmagi/FoldNav/releases/download/v1.4/FoldNav-v1.4.apk",
-  "notes": "1. 采用 Fluent 2 × Miuix 设计语言重构双标签页结构（导航与旋转 / 状态栏收窄），移除冗余锁定开关并精简文案，内外屏一屏直达；2. 新增运行环境自动自检（自动检测系统隐藏手势提示线、LSPosed 系统界面/系统框架、KernelSU/Root 与旧版模块）；3. 新增前台轻量自动检查更新（每 24 小时打开应用时走大陆 CDN 静默检测，零后台耗电，发现新版本顶部温和提醒）。"
+  "versionCode": 15,
+  "versionName": "1.5",
+  "tag": "v1.5",
+  "releaseUrl": "https://github.com/Lcmagi/FoldNav/releases/tag/v1.5",
+  "apkUrl": "https://github.com/Lcmagi/FoldNav/releases/download/v1.5/FoldNav-v1.5.apk",
+  "mirrorUrl": "https://hk.gh-proxy.com/https://github.com/Lcmagi/FoldNav/releases/download/v1.5/FoldNav-v1.5.apk",
+  "notes": "1. 全新 Fluent 2 × Miuix 三标签页自适应折叠屏界面（导航 / 状态栏 / 设置），外屏底部悬浮毛玻璃胶囊支持随滑动缩放形变，内屏支持左上角悬浮胶囊与左侧常驻毛玻璃侧边栏无缝切换；2. 基于原生 RenderNode + RenderEffect 实现 120Hz 实时渐进毛玻璃沉浸式顶栏与胶囊材质（零第三方依赖）；3. 新增配置回撤检测：修改开关后若改回当前生效状态将自动撤销“待重启系统界面”提醒；4. 导航与状态栏生效数据分栏独立展示，内置 6 套 Fluent 2 主题配色与完整运行环境自检面板。"
 }

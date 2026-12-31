@@ -1,12 +1,20 @@
 package local.foldnav;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.ColorDrawable;
@@ -29,6 +37,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -77,28 +86,169 @@ public final class MainActivity extends Activity {
 
     private boolean dark;
     private boolean enMode;
-    private int themeMode; // 0=system, 1=light, 2=dark
-    private int langMode;  // 0=system, 1=zh, 2=en
-    private int canvas, cardBg, cardStroke, pillBg, accent, accentContainer, accentStroke;
+    private int themeMode;  // 0=system, 1=light, 2=dark
+    private int langMode;   // 0=system, 1=zh, 2=en
+    private int accentMode; // 0=emerald, 1=azure, 2=violet, 3=amber, 4=rose, 5=slate
+    private int canvas, silkEnd, cardBg, cardStroke, pillBg, accent, accentContainer, accentStroke;
     private int amberAccent, amberContainer, amberStroke, dangerInk, popupBg, popupStroke;
     private int ink, onAccent, secondary, muted, divider, rippleColor, switchOffTrack, thumbColor;
 
+    private static final class BackdropBlurView extends View {
+        private final View sourceView;
+        private final float blurRadiusPx;
+        private final float cornerRadiusPx;
+        private final boolean progressiveFade;
+        private final int tintColor;
+        private final int fallbackColor;
+
+        private android.graphics.RenderNode blurNode;
+        private final Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint tintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path clipPath = new android.graphics.Path();
+        private final RectF boundsRect = new RectF();
+        private final int[] myLoc = new int[2];
+        private final int[] srcLoc = new int[2];
+        private boolean capturing;
+
+        BackdropBlurView(android.content.Context ctx, View sourceView,
+                         float blurRadiusPx, float cornerRadiusPx,
+                         boolean progressiveFade, int tintColor, int fallbackColor) {
+            super(ctx);
+            this.sourceView = sourceView;
+            this.blurRadiusPx = blurRadiusPx;
+            this.cornerRadiusPx = cornerRadiusPx;
+            this.progressiveFade = progressiveFade;
+            this.tintColor = tintColor;
+            this.fallbackColor = fallbackColor;
+            setWillNotDraw(false);
+            setClickable(false);
+            setFocusable(false);
+            maskPaint.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN));
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                blurNode = new android.graphics.RenderNode("BackdropBlur");
+                blurNode.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
+                        blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP));
+            }
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            boundsRect.set(0, 0, w, h);
+            clipPath.reset();
+            if (cornerRadiusPx > 0f) {
+                clipPath.addRoundRect(boundsRect, cornerRadiusPx, cornerRadiusPx, android.graphics.Path.Direction.CW);
+            }
+            if (progressiveFade && h > 0) {
+                maskPaint.setShader(new LinearGradient(
+                        0, 0, 0, h,
+                        new int[]{0xffffffff, 0xfaffffff, 0xccffffff, 0x44ffffff, 0x00ffffff},
+                        new float[]{0f, 0.48f, 0.72f, 0.89f, 1f},
+                        Shader.TileMode.CLAMP));
+                int tintTop = tintColor;
+                int tintMid = (tintColor & 0x00ffffff) | (((Color.alpha(tintColor) * 55) / 100) << 24);
+                int tintClear = tintColor & 0x00ffffff;
+                tintPaint.setShader(new LinearGradient(
+                        0, 0, 0, h,
+                        new int[]{tintTop, tintMid, tintClear},
+                        new float[]{0f, 0.65f, 1f},
+                        Shader.TileMode.CLAMP));
+            } else {
+                tintPaint.setShader(null);
+                tintPaint.setColor(tintColor);
+            }
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0 || capturing) return;
+            int clipSave = canvas.save();
+            if (cornerRadiusPx > 0f) canvas.clipPath(clipPath);
+            else canvas.clipRect(0, 0, w, h);
+
+            if (android.os.Build.VERSION.SDK_INT >= 31 && blurNode != null
+                    && canvas.isHardwareAccelerated() && sourceView != null) {
+                capturing = true;
+                try {
+                    getLocationInWindow(myLoc);
+                    sourceView.getLocationInWindow(srcLoc);
+                    float dx = myLoc[0] - srcLoc[0];
+                    float dy = myLoc[1] - srcLoc[1];
+                    int pad = Math.round(blurRadiusPx);
+                    blurNode.setPosition(-pad, -pad, w + pad, h + pad);
+                    android.graphics.RecordingCanvas rc = blurNode.beginRecording(w + pad * 2, h + pad * 2);
+                    rc.translate(pad - dx, pad - dy);
+                    sourceView.draw(rc);
+                    blurNode.endRecording();
+                    if (progressiveFade) {
+                        int layer = canvas.saveLayer(0, 0, w, h, null);
+                        canvas.drawRenderNode(blurNode);
+                        canvas.drawRect(0, 0, w, h, maskPaint);
+                        canvas.restoreToCount(layer);
+                    } else {
+                        canvas.drawRenderNode(blurNode);
+                    }
+                    canvas.drawRect(0, 0, w, h, tintPaint);
+                } finally {
+                    capturing = false;
+                }
+            } else {
+                if (progressiveFade) {
+                    canvas.drawRect(0, 0, w, h, tintPaint);
+                } else {
+                    tintPaint.setShader(null);
+                    tintPaint.setColor(fallbackColor);
+                    canvas.drawRect(0, 0, w, h, tintPaint);
+                }
+            }
+            canvas.restoreToCount(clipSave);
+        }
+    }
+
     private SharedPreferences prefs;
-    private ScrollView scroll;
-    private LinearLayout page, hero;
-    private TextView heroTitle, heroSub, heroActionBtn;
-    private TextView chipTop, chipBottom, chipRro, chipScreen;
+    private FrameLayout rootLayout, backdropSource;
+    private BackdropBlurView topProgressiveBlur, bottomCapsuleBlur, innerTopPillBlur, innerSidebarBlur;
+    private SwipePager pager;
+    private final ScrollView[] scrollPages = new ScrollView[3];
+    private final LinearLayout[] pageBodies = new LinearLayout[3];
+    private LinearLayout hero, barHero;
+    private TextView heroStatusPill, heroTitle, heroSub, heroActionBtn;
+    private TextView barHeroPill, barHeroTitle, barHeroSub, barHeroActionBtn;
+    private FrameLayout bottomCapsule, innerTopPill, innerSidebar;
+    private View bottomActivePill;
+    private LinearLayout coverHeader, sidebarRightHeader;
+    private TextView sidebarPageTitle, sidebarPageHint;
+    private FrameLayout topTabsContainer;
+    private View topActivePill;
+    private TextView sidebarStatusPill;
+    private final TextView[] topTabViews = new TextView[3];
+    private final LinearLayout[] sidebarRows = new LinearLayout[3];
+    private final ImageView[] sidebarIcons = new ImageView[3];
+    private final TextView[] sidebarLabels = new TextView[3];
+    private TextView chipRotState, chipBottom, chipPillState, chipScreen;
+    private TextView barChipTop, barChipInner, barChipOuter, barChipScreen;
     private TextView rotationHint, ksuDesc;
 
     private LinearLayout ksuRow, tierSection, outerSection, outerPresetRow, advToggleRow, advPanel;
-    private LinearLayout rotationSection, rotationScopeTrack, hideRow, clearRow, navCardBox, topCardBox;
+    private LinearLayout rotationSection, rotationScopeTrack, hideRow, clearRow;
     private LinearLayout updateBanner, envBanner;
     private TextView updateBannerText, envBannerText;
+    private TextView envValSysUi, envValFw, envValKsu, envValPill, envValScreen;
     private Switch masterSwitch, rotationSwitch, hideSwitch, clearSwitch, ksuSwitch, outerSwitch;
     private TextView tierSummaryHint, outerDesc, advToggleLabel, advCustomBadge, advChevron;
 
-    private final TextView[] tabViews = new TextView[2];
-    private int currentTab = 0; // 0 = Nav & Rotation, 1 = Status Bar Compact
+    private final LinearLayout[] tabSlots = new LinearLayout[3];
+    private final ImageView[] tabIcons = new ImageView[3];
+    private final TextView[] tabLabelsViews = new TextView[3];
+    private int currentTab = 0; // 0 = Nav, 1 = Status Bar, 2 = Settings
+    private float currentPageOffset = 0f;
+    private boolean isWideLayout;
+    private boolean sidebarExpanded;
+    private float sidebarProgress;
+    private ValueAnimator sidebarAnim;
+    private boolean capsuleCompact;
+    private float compactProgress;
+    private ValueAnimator capsuleAnim;
+    private int lastSafeTop, lastSafeLeft, lastSafeRight, lastNavBottom;
     private boolean ksuProbed;
     private boolean rootGrantedState;
     private boolean ksuAvailableState;
@@ -117,7 +267,7 @@ public final class MainActivity extends Activity {
 
     private final TextView[] scopeViews = new TextView[2];
     private final int[] scopeModes = {1, 2};
-    private ImageButton settingsBtn, powerBtn;
+    private ImageButton powerBtn;
     private PopupWindow powerPopup;
     private Dialog activeDialog;
     private TextView settingsUpdateBadge, settingsUpdateSub;
@@ -140,13 +290,13 @@ public final class MainActivity extends Activity {
 
     private final SharedPreferences.OnSharedPreferenceChangeListener prefsListener =
             (sp, key) -> {
-                if ("loaded".equals(key) || "version".equals(key)) {
+                if ("loaded".equals(key) || "version".equals(key) || "appliedFp".equals(key)) {
                     runOnUiThread(() -> {
                         activePortRro = KsuModuleManager.getActivePortRroHeight(this);
                         activeLandRro = KsuModuleManager.getActiveLandRroHeight(this);
                         activeOuterRro = KsuModuleManager.getActiveOuterRroHeight(this);
                         refresh();
-                        if (scroll != null) scroll.requestApplyInsets();
+                        if (rootLayout != null) rootLayout.requestApplyInsets();
                     });
                 }
             };
@@ -175,51 +325,68 @@ public final class MainActivity extends Activity {
             enMode = !Locale.getDefault().getLanguage().startsWith("zh");
         }
 
+        accentMode = prefs.getInt("accentMode", 0);
+        if (accentMode < 0 || accentMode > 5) accentMode = 0;
+
+        // 6 Harmonized Fluent 2 palettes: Emerald, Azure, Violet, Amber, Rose, Slate
+        int[] lightAccents = {0xff0d8a6a, 0xff0078d4, 0xff5b4cd6, 0xffc45f12, 0xffbe3464, 0xff3b4759};
+        int[] lightConts   = {0xffe2f4ed, 0xffe6f3ff, 0xffede9fe, 0xfffef0e1, 0xfffce7f3, 0xffe9edf3};
+        int[] lightStrokes = {0xffbde3d4, 0xffbddfff, 0xffd4c8fc, 0xfff9d6b3, 0xfff7c5dc, 0xffd0d7e2};
+        int[] lightSilksA  = {0xffecf8f4, 0xffedf4ff, 0xfff2eeff, 0xfffff6ec, 0xfffff0f5, 0xffeff2f6};
+        int[] lightSilksB  = {0xfff2f4fb, 0xfff3efff, 0xfff6f0ff, 0xfff6f1f8, 0xfff2f1fc, 0xffeaeef5};
+
+        int[] darkAccents  = {0xff34d399, 0xff60b8ff, 0xffa78bfa, 0xfffcd377, 0xfff4729e, 0xffcbd5e1};
+        int[] darkConts    = {0xff112b22, 0xff10263a, 0xff221a3b, 0xff2d2312, 0xff331625, 0xff212733};
+        int[] darkStrokes  = {0xff1d4638, 0xff1d4366, 0xff392c63, 0xff4c3a1d, 0xff57243e, 0xff374151};
+        int[] darkOnAcc    = {0xff052e20, 0xff061f33, 0xff170c33, 0xff1a1108, 0xff2e0919, 0xff0e1117};
+
         if (dark) {
             // Fluent 2 Sculpted Obsidian Mica
             canvas = 0xff0a0d12;
+            silkEnd = 0xff0d1118;
             cardBg = 0xff181c25;
             cardStroke = 0xff262d3b;
             pillBg = 0xff11151d;
-            accent = 0xff34d399;
-            accentContainer = 0xff112b22;
-            accentStroke = 0xff1d4638;
+            accent = darkAccents[accentMode];
+            accentContainer = darkConts[accentMode];
+            accentStroke = darkStrokes[accentMode];
+            onAccent = darkOnAcc[accentMode];
             amberAccent = 0xfffbbf24;
             amberContainer = 0xff282012;
             amberStroke = 0xff473618;
             dangerInk = 0xfff87171;
             popupBg = 0xf51c212c;
             popupStroke = 0x26ffffff;
-            ink = 0xfff1f5f9;
-            onAccent = 0xff052e20;
-            secondary = 0xff94a3b8;
-            muted = 0xff64748b;
+            ink = 0xfff4f6fa;
+            secondary = 0xffa9b4c7;
+            muted = 0xff76839a;
             divider = 0xff232a36;
             rippleColor = 0x22ffffff;
             switchOffTrack = 0xff2a3241;
             thumbColor = 0xffffffff;
         } else {
-            // Fluent 2 Airy Silk Light
-            canvas = 0xfff4f7fa;
+            // Fluent 2 Luminous Silk Light
+            canvas = lightSilksA[accentMode];
+            silkEnd = lightSilksB[accentMode];
             cardBg = 0xffffffff;
-            cardStroke = 0xffe4eaf1;
-            pillBg = 0xfff0f4f8;
-            accent = 0xff0d7a63;
-            accentContainer = 0xffe2f4ed;
-            accentStroke = 0xffbde3d4;
+            cardStroke = 0x14000000;
+            pillBg = 0xfff5f7fa;
+            accent = lightAccents[accentMode];
+            accentContainer = lightConts[accentMode];
+            accentStroke = lightStrokes[accentMode];
+            onAccent = 0xffffffff;
             amberAccent = 0xffb45309;
             amberContainer = 0xfffef3c7;
             amberStroke = 0xfffde68a;
             dangerInk = 0xffdc2626;
             popupBg = 0xfaffffff;
             popupStroke = 0xffdde5ec;
-            ink = 0xff101820;
-            onAccent = 0xffffffff;
-            secondary = 0xff5a6672;
-            muted = 0xff8492a0;
+            ink = 0xff1a2742;
+            secondary = 0xff566887;
+            muted = 0xff7f90ad;
             divider = 0xffedf1f5;
             rippleColor = 0x14000000;
-            switchOffTrack = 0xffd0d9e2;
+            switchOffTrack = 0xffcfd8e3;
             thumbColor = 0xffffffff;
         }
     }
@@ -265,20 +432,55 @@ public final class MainActivity extends Activity {
         return line;
     }
 
-    private LinearLayout card(String header) {
+    private Drawable fluentCardBg(int fill, float radiusDp) {
+        final float r = dp(radiusDp);
+        final float strokePx = Math.max(1f, dp(0.75f));
+        final boolean isDark = dark;
+        final int lightStroke = cardStroke;
+        return new Drawable() {
+            private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final RectF rect = new RectF();
+            {
+                fillPaint.setColor(fill);
+                fillPaint.setStyle(Paint.Style.FILL);
+                rimPaint.setStyle(Paint.Style.STROKE);
+                rimPaint.setStrokeWidth(strokePx);
+            }
+            @Override public void draw(Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                float half = strokePx / 2f;
+                rect.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
+                canvas.drawRoundRect(rect, r, r, fillPaint);
+                if (isDark) {
+                    rimPaint.setShader(new LinearGradient(
+                            0, b.top, 0, b.bottom, 0x29ffffff, 0x0dffffff, Shader.TileMode.CLAMP));
+                } else {
+                    rimPaint.setShader(null);
+                    rimPaint.setColor(lightStroke);
+                }
+                canvas.drawRoundRect(rect, r, r, rimPaint);
+            }
+            @Override public void setAlpha(int alpha) {}
+            @Override public void setColorFilter(ColorFilter cf) {}
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        };
+    }
+
+    private LinearLayout card(LinearLayout parent, String header) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(roundRect(cardBg, 24, cardStroke, 1));
-        box.setPadding(0, dp(6), 0, dp(8));
+        box.setBackground(fluentCardBg(cardBg, 24));
+        box.setElevation(dp(dark ? 6 : 2));
+        box.setPadding(0, dp(8), 0, dp(10));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(14);
-        page.addView(box, lp);
+        parent.addView(box, lp);
 
         if (header != null && !header.isEmpty()) {
-            TextView title = text(header, 12.5f, accent, true);
-            title.setLetterSpacing(0.04f);
+            TextView title = text(header, 14f, ink, true);
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
-            tlp.setMargins(dp(20), dp(12), dp(20), dp(4));
+            tlp.setMargins(dp(20), dp(10), dp(20), dp(6));
             box.addView(title, tlp);
         }
         return box;
@@ -451,7 +653,7 @@ public final class MainActivity extends Activity {
                             () -> {
                                 save(prefs.edit().putBoolean("hint_master_shown", true).putBoolean("enabled", true));
                                 syncControlsFromState();
-                                scroll.requestApplyInsets();
+                                if (rootLayout != null) rootLayout.requestApplyInsets();
                             },
                             () -> {
                                 suppressEvents = true;
@@ -461,7 +663,7 @@ public final class MainActivity extends Activity {
                 } else {
                     save(prefs.edit().putBoolean("enabled", true));
                     syncControlsFromState();
-                    scroll.requestApplyInsets();
+                    if (rootLayout != null) rootLayout.requestApplyInsets();
                 }
             } else {
                 boolean hasKsu = isKsuDesired() || ksuModuleInstalled
@@ -481,7 +683,7 @@ public final class MainActivity extends Activity {
                 } else {
                     save(prefs.edit().putBoolean("enabled", false));
                     syncControlsFromState();
-                    scroll.requestApplyInsets();
+                    if (rootLayout != null) rootLayout.requestApplyInsets();
                 }
             }
         });
@@ -1552,10 +1754,32 @@ public final class MainActivity extends Activity {
         refresh();
     }
 
+    private boolean isPendingSysUi(long loaded) {
+        if (loaded <= 0) return false;
+        String appliedFp = prefs.getString("appliedFp", null);
+        if (appliedFp != null) {
+            return !ConfigProvider.computeSysUiFingerprint(prefs).equals(appliedFp);
+        }
+        return prefs.getInt("version", -1) != prefs.getInt("revision", 0);
+    }
+
+    private void setHeroPill(String label, int bg, int fg) {
+        if (heroStatusPill != null) {
+            heroStatusPill.setText(label);
+            heroStatusPill.setBackground(roundRect(bg, 999, 0, 0));
+            heroStatusPill.setTextColor(fg);
+        }
+        if (sidebarStatusPill != null) {
+            sidebarStatusPill.setText(label);
+            sidebarStatusPill.setBackground(roundRect(bg, 999, 0, 0));
+            sidebarStatusPill.setTextColor(fg);
+        }
+    }
+
     private void refresh() {
         long loaded = prefs.getLong("loaded", 0);
         boolean enabled = isMasterEnabled();
-        boolean pendingSysUi = prefs.getInt("version", -1) != prefs.getInt("revision", 0);
+        boolean pendingSysUi = isPendingSysUi(loaded);
         boolean pendingSoftReboot = needsSoftRebootForKsu();
         boolean ksuOn = isKsuDesired();
         boolean locked = isLayoutLocked();
@@ -1567,18 +1791,41 @@ public final class MainActivity extends Activity {
         int effActiveLand = getEffectiveActiveLandRro();
         String selectedLabel = tierDisplayName(targetPort, targetLand, targetPortPad, targetLandPad);
 
-        if (chipRro != null) {
-            if (activePortRro > 0) {
-                String outerChip = activeOuterRro > 0
-                        ? (enMode ? ("/C" + activeOuterRro) : ("/外" + activeOuterRro))
-                        : "";
-                chipRro.setText(enMode
-                        ? ("Global P" + activePortRro + "/L" + effActiveLand + outerChip)
-                        : ("全局 竖" + activePortRro + "/横" + effActiveLand + outerChip));
-                chipRro.setTextColor(accent);
+        if (chipRotState != null) {
+            boolean rotOn = enabled && isRotationEnabled();
+            if (!rotOn) {
+                chipRotState.setText(tr("旋转建议 关", "Rotation Off"));
+                chipRotState.setTextColor(secondary);
             } else {
-                chipRro.setText(tr("全局原厂 140 px", "Global Stock 140 px"));
-                chipRro.setTextColor(secondary);
+                chipRotState.setText(getRotationScope() == 1
+                        ? tr("旋转 仅内屏", "Rot Inner")
+                        : tr("旋转 全部", "Rot All"));
+                chipRotState.setTextColor(accent);
+            }
+        }
+        if (chipPillState != null) {
+            boolean hideOn = enabled && prefs.getBoolean("hide", false);
+            chipPillState.setText(hideOn ? tr("横条 已隐藏", "Pill Hidden") : tr("横条 显示", "Pill Shown"));
+            chipPillState.setTextColor(hideOn ? accent : secondary);
+        }
+        if (barChipInner != null) {
+            if (activePortRro > 0) {
+                barChipInner.setText(enMode
+                        ? ("Inner P" + activePortRro + "/L" + effActiveLand)
+                        : ("内屏 竖" + activePortRro + "/横" + effActiveLand));
+                barChipInner.setTextColor(accent);
+            } else {
+                barChipInner.setText(tr("内屏 原厂140", "Inner Stock 140"));
+                barChipInner.setTextColor(secondary);
+            }
+        }
+        if (barChipOuter != null) {
+            if (activeOuterRro > 0) {
+                barChipOuter.setText(enMode ? ("Cover " + activeOuterRro + " px") : ("外屏 借位" + activeOuterRro));
+                barChipOuter.setTextColor(accent);
+            } else {
+                barChipOuter.setText(tr("外屏 原厂126", "Cover Stock 126"));
+                barChipOuter.setTextColor(secondary);
             }
         }
 
@@ -1586,40 +1833,41 @@ public final class MainActivity extends Activity {
                 ? new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date(loaded))
                 : "";
 
+        hero.setBackground(fluentCardBg(cardBg, 24));
         if (ksuBusy) {
-            hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
-            heroTitle.setTextColor(amberAccent);
+            setHeroPill(tr("● 同步中", "● Syncing"), amberContainer, amberAccent);
+            heroTitle.setTextColor(ink);
             heroTitle.setText(tr("正在同步 KernelSU 模块…", "Syncing KernelSU module…"));
-            heroSub.setText(tr("正在写入竖屏 / 横屏双静态 RRO 与模块配置，请稍候", "Writing portrait & landscape static RROs…"));
+            heroSub.setText(tr("正在写入静态 RRO 与模块配置，请稍候", "Writing static RROs…"));
             heroActionBtn.setVisibility(View.GONE);
         } else if (!enabled) {
             if (ksuModuleInstalled) {
-                hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
-                heroTitle.setTextColor(amberAccent);
+                setHeroPill(tr("● 待清理", "● Cleanup"), amberContainer, amberAccent);
+                heroTitle.setTextColor(ink);
                 heroTitle.setText(tr("已关闭 · 仍有残留 KSU 高度模块", "Disabled · KSU Module Still Installed"));
-                heroSub.setText(tr("检测到全局状态栏高度模块尚未卸载，请先点击下方按钮卸载模块，再软重启恢复原厂",
-                        "Global status bar RRO module is still installed. Uninstall it first, then soft reboot to restore stock."));
+                heroSub.setText(tr("请先卸载残留模块，再软重启恢复原厂",
+                        "Uninstall residual RRO module first, then soft reboot."));
                 heroActionBtn.setVisibility(View.VISIBLE);
                 heroActionBtn.setText(tr("卸载残留高度模块", "Uninstall Residual RRO Module"));
                 heroActionBtn.setBackground(roundRect(dangerInk, 999, 0, 0));
                 heroActionBtn.setTextColor(0xffffffff);
                 heroActionBtn.setOnClickListener(v -> disableAllAndUninstallKsu());
             } else if (pendingSoftReboot) {
-                hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
-                heroTitle.setTextColor(amberAccent);
-                heroTitle.setText(tr("已关闭 · 待软重启完全恢复原厂", "Disabled · Soft Reboot to Restore Stock"));
-                heroSub.setText(tr("总开关与 KernelSU 全局模块已卸载，请软重启 Android 彻底恢复原厂状态栏与系统行为",
-                        "Master switch & KernelSU RRO uninstalled; soft reboot Android to fully restore stock"));
+                setHeroPill(tr("● 待软重启", "● Soft Reboot"), amberContainer, amberAccent);
+                heroTitle.setTextColor(ink);
+                heroTitle.setText(tr("已关闭 · 待软重启恢复原厂", "Disabled · Soft Reboot to Restore"));
+                heroSub.setText(tr("总开关与 KSU 模块已卸载，软重启后彻底恢复原厂",
+                        "Master switch & KSU RRO uninstalled; soft reboot to restore stock"));
                 heroActionBtn.setVisibility(View.VISIBLE);
                 heroActionBtn.setText(tr("立即软重启恢复原厂", "Soft Reboot to Restore"));
                 heroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
                 heroActionBtn.setTextColor(dark ? 0xff1c1200 : 0xffffffff);
                 heroActionBtn.setOnClickListener(v -> confirmRestart(true));
             } else if (loaded > 0 && pendingSysUi) {
-                hero.setBackground(roundRect(cardBg, 24, cardStroke, 1));
+                setHeroPill(tr("● 待应用", "● Pending"), amberContainer, amberAccent);
                 heroTitle.setTextColor(ink);
                 heroTitle.setText(tr("已关闭 · 待重启系统界面", "Disabled · Restart SystemUI"));
-                heroSub.setText(tr("模块总开关已关闭，点击重启系统界面后完全恢复原厂",
+                heroSub.setText(tr("总开关已关闭，重启系统界面后恢复原厂",
                         "Master switch is off; restart SystemUI to apply"));
                 heroActionBtn.setVisibility(View.VISIBLE);
                 heroActionBtn.setText(tr("重启系统界面生效", "Restart SystemUI"));
@@ -1627,19 +1875,19 @@ public final class MainActivity extends Activity {
                 heroActionBtn.setTextColor(ink);
                 heroActionBtn.setOnClickListener(v -> confirmRestart(false));
             } else {
-                hero.setBackground(roundRect(cardBg, 24, cardStroke, 1));
+                setHeroPill(tr("○ 未启用", "○ Inactive"), pillBg, secondary);
                 heroTitle.setTextColor(ink);
-                heroTitle.setText(tr("未启用", "Inactive"));
-                heroSub.setText(tr("所有功能默认关闭，请开启下方「启用 FoldNav」总开关后按需启用各项功能",
-                        "All features are off by default. Turn on 'Enable FoldNav' below to begin."));
+                heroTitle.setText(tr("FoldNav 未启用", "FoldNav Inactive"));
+                heroSub.setText(tr("所有功能默认关闭，开启下方「启用 FoldNav」即可按需使用",
+                        "All features default to OFF. Turn on 'Enable FoldNav' below."));
                 heroActionBtn.setVisibility(View.GONE);
             }
         } else if (pendingSoftReboot) {
-            hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
-            heroTitle.setTextColor(amberAccent);
+            setHeroPill(tr("● 待软重启", "● Soft Reboot"), amberContainer, amberAccent);
+            heroTitle.setTextColor(ink);
             heroTitle.setText(enMode
-                    ? ("Soft Reboot Required · " + selectedLabel)
-                    : ("待软重启 · 已切换至" + selectedLabel));
+                    ? ("Switched to " + selectedLabel)
+                    : ("已切换至" + selectedLabel));
             boolean outerWant = ksuOn && getSelectedOuterEnabled();
             int targetOuter = getSelectedOuterHeight();
             String curOuterSuffix = activeOuterRro > 0
@@ -1657,50 +1905,43 @@ public final class MainActivity extends Activity {
                               : ("竖" + targetPort + "/横" + targetLand + tgtOuterSuffix + " px"))
                     : tr("原厂 140 px", "Stock 140 px");
             heroSub.setText(enMode
-                    ? ("Active " + curText + " → Target " + tgtText + ", soft reboot to apply globally")
-                    : ("当前系统生效 " + curText + " → 目标 " + tgtText + "，软重启后全局同步对齐"));
+                    ? ("Active " + curText + " → Target " + tgtText + " · Soft reboot to apply")
+                    : ("当前生效 " + curText + " → 目标 " + tgtText + " · 软重启全局对齐"));
             heroActionBtn.setVisibility(View.VISIBLE);
             heroActionBtn.setText(tr("立即软重启生效", "Soft Reboot Now"));
             heroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
             heroActionBtn.setTextColor(dark ? 0xff1c1200 : 0xffffffff);
             heroActionBtn.setOnClickListener(v -> confirmRestart(true));
         } else if (loaded == 0) {
-            hero.setBackground(roundRect(cardBg, 24, cardStroke, 1));
+            setHeroPill(tr("○ 等待注入", "○ Waiting"), pillBg, secondary);
             heroTitle.setTextColor(ink);
             heroTitle.setText(tr("等待系统界面读取", "Waiting for SystemUI"));
-            heroSub.setText(tr("请在 LSPosed 勾选「系统界面」与「系统框架」，再点击重启系统界面",
-                    "Enable SystemUI & System Framework in LSPosed, then restart SystemUI"));
+            heroSub.setText(tr("请在 LSPosed 勾选「系统界面」与「系统框架」后重启系统界面",
+                    "Enable SystemUI & Framework in LSPosed, then restart SystemUI"));
             heroActionBtn.setVisibility(View.VISIBLE);
             heroActionBtn.setText(tr("重启系统界面", "Restart SystemUI"));
             heroActionBtn.setBackground(roundRect(accent, 999, 0, 0));
             heroActionBtn.setTextColor(onAccent);
             heroActionBtn.setOnClickListener(v -> confirmRestart(false));
         } else if (pendingSysUi) {
-            hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
-            heroTitle.setTextColor(amberAccent);
-            heroTitle.setText(tr("待应用 · 位置或导航设置已修改", "Pending · Restart SystemUI to Apply"));
+            setHeroPill(tr("● 待应用", "● Pending"), amberContainer, amberAccent);
+            heroTitle.setTextColor(ink);
+            heroTitle.setText(tr("设置已修改 · 重启系统界面生效", "Changes Pending · Restart SystemUI"));
             heroSub.setText(enMode
-                    ? ("Last synced " + timeStr + ". Restart SystemUI (avoid repeated rapid restarts).")
-                    : ("上次读取 " + timeStr + "，请重启系统界面（避免短时间反复连点触发安全模式）"));
+                    ? ("Last synced " + timeStr + " · Revert toggle to cancel")
+                    : ("上次同步 " + timeStr + " · 点回原状态可自动回撤"));
             heroActionBtn.setVisibility(View.VISIBLE);
             heroActionBtn.setText(tr("重启系统界面生效", "Restart SystemUI"));
             heroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
             heroActionBtn.setTextColor(dark ? 0xff1c1200 : 0xffffffff);
             heroActionBtn.setOnClickListener(v -> confirmRestart(false));
         } else {
-            hero.setBackground(roundRect(accentContainer, 24, accentStroke, 1));
-            heroTitle.setTextColor(accent);
-            if (activePortRro > 0) {
-                String outerActive = activeOuterRro > 0
-                        ? (enMode ? (" · C " + activeOuterRro) : (" · 外 " + activeOuterRro))
-                        : "";
-                heroTitle.setText(enMode
-                        ? ("Active · " + selectedLabel + " (P " + activePortRro + " / L " + effActiveLand + outerActive + " px)")
-                        : ("已生效 · " + selectedLabel + "（竖 " + activePortRro + " / 横 " + effActiveLand + outerActive + " px）"));
-            } else {
-                heroTitle.setText(tr("已生效 · 配置已同步", "Active · Synced"));
-            }
-            heroSub.setText(tr("系统界面上次读取 ", "Last synced with SystemUI at ") + timeStr);
+            setHeroPill(tr("● 已生效", "● Active"), accentContainer, accent);
+            heroTitle.setTextColor(ink);
+            heroTitle.setText(isRotationEnabled()
+                    ? tr("导航与旋转已生效", "Navigation & Rotation Active")
+                    : tr("手势导航已生效", "Gesture Navigation Active"));
+            heroSub.setText(tr("系统界面上次读取 ", "Last synced ") + timeStr);
             heroActionBtn.setVisibility(View.GONE);
         }
 
@@ -1711,7 +1952,7 @@ public final class MainActivity extends Activity {
         if (clearRow != null) clearRow.setAlpha(childAlpha);
         if (hideSwitch != null) hideSwitch.setEnabled(enabled && !ksuBusy);
         if (clearSwitch != null) clearSwitch.setEnabled(enabled && !ksuBusy);
-        if (topCardBox != null) topCardBox.setAlpha(childAlpha);
+        if (pageBodies[1] != null) pageBodies[1].setAlpha(childAlpha);
         if (ksuSwitch != null) ksuSwitch.setEnabled(enabled && !ksuBusy);
         updateRotationUI();
         if (ksuDesc != null) {
@@ -1728,9 +1969,133 @@ public final class MainActivity extends Activity {
             }
         }
 
+        updateBarHeroCard(enabled, pendingSoftReboot, ksuOn, selectedLabel, targetPort, targetLand, effActiveLand);
         updateEnvironmentBanner();
+        updateSettingsDiagnostics(loaded, timeStr);
         updateTabUI();
         updateVisualState();
+        invalidateBlurOverlays();
+    }
+
+    private void updateBarHeroCard(boolean enabled, boolean pendingSoftReboot, boolean ksuOn,
+                                   String selectedLabel, int targetPort, int targetLand, int effActiveLand) {
+        if (barHero == null || barHeroPill == null) return;
+        barHero.setBackground(fluentCardBg(cardBg, 24));
+        if (ksuBusy) {
+            barHeroPill.setText(tr("● 同步中", "● Syncing"));
+            barHeroPill.setBackground(roundRect(amberContainer, 999, 0, 0));
+            barHeroPill.setTextColor(amberAccent);
+            barHeroTitle.setText(tr("正在同步 KernelSU 模块…", "Syncing KernelSU…"));
+            barHeroSub.setText(tr("正在写入静态 RRO 与模块配置", "Writing static RROs…"));
+            barHeroActionBtn.setVisibility(View.GONE);
+        } else if (!enabled) {
+            barHeroPill.setText(tr("○ 未启用", "○ Off"));
+            barHeroPill.setBackground(roundRect(pillBg, 999, 0, 0));
+            barHeroPill.setTextColor(secondary);
+            barHeroTitle.setText(tr("请先在「导航」开启总开关", "Enable Master Switch First"));
+            barHeroSub.setText(activePortRro > 0
+                    ? tr("当前系统仍有旧 RRO 生效，请按提示卸载并软重启", "Old RRO still active; uninstall & soft reboot.")
+                    : tr("开启总开关后可自定义内屏与外屏状态栏高度", "Turn on master switch to customize status bar."));
+            barHeroActionBtn.setVisibility(View.GONE);
+        } else if (pendingSoftReboot) {
+            boolean outerWant = ksuOn && getSelectedOuterEnabled();
+            int targetOuter = getSelectedOuterHeight();
+            String curOuterSuffix = activeOuterRro > 0
+                    ? (enMode ? ("/C" + activeOuterRro) : ("/外" + activeOuterRro))
+                    : (outerWant ? (enMode ? "/C126" : "/外126") : "");
+            String tgtOuterSuffix = outerWant
+                    ? (enMode ? ("/C" + targetOuter) : ("/外" + targetOuter))
+                    : (activeOuterRro > 0 ? (enMode ? "/C126" : "/外126") : "");
+            String curText = activePortRro > 0
+                    ? (enMode ? ("P" + activePortRro + "/L" + effActiveLand + curOuterSuffix)
+                              : ("竖" + activePortRro + "/横" + effActiveLand + curOuterSuffix))
+                    : tr("原厂 140", "Stock 140");
+            String tgtText = ksuOn
+                    ? (enMode ? ("P" + targetPort + "/L" + targetLand + tgtOuterSuffix)
+                              : ("竖" + targetPort + "/横" + targetLand + tgtOuterSuffix))
+                    : tr("原厂 140", "Stock 140");
+            barHeroPill.setText(tr("● 待软重启", "● Soft Reboot"));
+            barHeroPill.setBackground(roundRect(amberContainer, 999, 0, 0));
+            barHeroPill.setTextColor(amberAccent);
+            barHeroTitle.setText(ksuOn
+                    ? (enMode ? ("Target · " + selectedLabel) : ("目标 · " + selectedLabel))
+                    : tr("目标 · 恢复原厂高度", "Target · Stock Height"));
+            barHeroSub.setText(enMode
+                    ? ("Active " + curText + " → " + tgtText + " px · Soft reboot to apply")
+                    : ("当前 " + curText + " → 目标 " + tgtText + " px · 软重启全局生效"));
+            barHeroActionBtn.setVisibility(View.VISIBLE);
+            barHeroActionBtn.setText(tr("立即软重启生效", "Soft Reboot Now"));
+            barHeroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
+            barHeroActionBtn.setTextColor(dark ? 0xff1c1200 : 0xffffffff);
+            barHeroActionBtn.setOnClickListener(v -> confirmRestart(true));
+        } else if (activePortRro > 0) {
+            String outerActive = activeOuterRro > 0
+                    ? (enMode ? (" · C " + activeOuterRro) : (" · 外 " + activeOuterRro))
+                    : "";
+            barHeroPill.setText(tr("● 已生效", "● Active"));
+            barHeroPill.setBackground(roundRect(accentContainer, 999, 0, 0));
+            barHeroPill.setTextColor(accent);
+            barHeroTitle.setText(enMode
+                    ? (selectedLabel + " · P " + activePortRro + "/L " + effActiveLand + outerActive + " px")
+                    : (selectedLabel + " · 竖 " + activePortRro + "/横 " + effActiveLand + outerActive + " px"));
+            barHeroSub.setText(activeOuterRro > 0
+                    ? tr("内屏与外屏借位 RRO 均已全局生效", "Inner & cover borrow RROs active globally")
+                    : tr("内屏双静态 RRO 已全局生效 · 外屏维持原厂 126 px", "Inner RROs active · Cover at stock 126 px"));
+            barHeroActionBtn.setVisibility(View.GONE);
+        } else {
+            barHeroPill.setText(tr("○ 未开启", "○ Stock"));
+            barHeroPill.setBackground(roundRect(pillBg, 999, 0, 0));
+            barHeroPill.setTextColor(secondary);
+            barHeroTitle.setText(tr("原厂状态栏高度", "Stock Status Bar Height"));
+            barHeroSub.setText(tr("开启下方 KernelSU 模块即可全局收窄内屏与外屏状态栏",
+                    "Enable KernelSU RRO below to shrink status bar globally"));
+            barHeroActionBtn.setVisibility(View.GONE);
+        }
+    }
+
+    private void invalidateBlurOverlays() {
+        if (topProgressiveBlur != null) topProgressiveBlur.invalidate();
+        if (bottomCapsuleBlur != null && bottomCapsule != null && bottomCapsule.getVisibility() == View.VISIBLE) {
+            bottomCapsuleBlur.invalidate();
+        }
+        if (innerTopPillBlur != null && innerTopPill != null && innerTopPill.getVisibility() == View.VISIBLE) {
+            innerTopPillBlur.invalidate();
+        }
+        if (innerSidebarBlur != null && innerSidebar != null && innerSidebar.getVisibility() == View.VISIBLE) {
+            innerSidebarBlur.invalidate();
+        }
+    }
+
+    private void updateSettingsDiagnostics(long loaded, String timeStr) {
+        if (envValSysUi == null) return;
+        if (loaded > 0) {
+            envValSysUi.setText(tr("● 已注入 · ", "● Active · ") + timeStr);
+            envValSysUi.setTextColor(accent);
+        } else {
+            envValSysUi.setText(tr("○ 未注入", "○ Not Loaded"));
+            envValSysUi.setTextColor(amberAccent);
+        }
+        boolean fwMismatch = (activePortRro > 0 && activePortRro < 140 && lastPortraitCutoutTop > activePortRro)
+                || (activeOuterRro > 0 && activeOuterRro < 126 && lastOuterCutoutTop > activeOuterRro);
+        envValFw.setText(fwMismatch ? tr("! 挖孔未同步", "! Not Synced") : tr("● 正常", "● Ready"));
+        envValFw.setTextColor(fwMismatch ? amberAccent : accent);
+
+        if (!ksuProbed) {
+            envValKsu.setText(tr("检测中…", "Checking…"));
+            envValKsu.setTextColor(secondary);
+        } else if (rootGrantedState && ksuAvailableState) {
+            envValKsu.setText(legacyModuleInstalled
+                    ? tr("● 可用（含旧模块）", "● Ready (Legacy)")
+                    : tr("● 可用", "● Available"));
+            envValKsu.setTextColor(legacyModuleInstalled ? amberAccent : accent);
+        } else {
+            envValKsu.setText(!rootGrantedState ? tr("○ 未授权 Root", "○ No Root") : tr("○ 无 ksud", "○ No ksud"));
+            envValKsu.setTextColor(secondary);
+        }
+
+        boolean pillHidden = isSystemGestureLineHidden();
+        envValPill.setText(pillHidden ? tr("! 已开启（影响旋转建议）", "! Hidden (Blocks Rotation)") : tr("● 已关闭（正常）", "● Off (OK)"));
+        envValPill.setTextColor(pillHidden ? amberAccent : accent);
     }
 
     private boolean isSystemGestureLineHidden() {
@@ -1770,22 +2135,201 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void updateTabUI() {
-        for (int i = 0; i < 2; i++) {
-            TextView tab = tabViews[i];
-            if (tab == null) continue;
-            boolean sel = (i == currentTab);
-            if (sel) {
-                tab.setBackground(roundRect(accent, 12, 0, 0));
-                tab.setTextColor(onAccent);
-            } else {
-                tab.setBackground(new RippleDrawable(
-                        ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 12, 0, 0)));
-                tab.setTextColor(secondary);
+    private void selectTab(int index) {
+        if (index < 0 || index > 2) return;
+        currentTab = index;
+        if (pager != null) pager.setCurrentPage(index, true);
+        animateCapsuleCompact(false);
+        updateTabUI();
+        updateEnvironmentBanner();
+    }
+
+    private void updateGlidingPills(float offset) {
+        currentPageOffset = Math.max(0f, Math.min(2f, offset));
+        if (bottomActivePill != null && bottomCapsule != null) {
+            int innerW = bottomCapsule.getWidth() - dp(8);
+            if (innerW > 0) {
+                float slotW = innerW / 3f;
+                ViewGroup.LayoutParams lp = bottomActivePill.getLayoutParams();
+                int targetW = Math.round(slotW);
+                if (lp.width != targetW) {
+                    lp.width = targetW;
+                    bottomActivePill.setLayoutParams(lp);
+                }
+                bottomActivePill.setTranslationX(slotW * currentPageOffset);
             }
         }
-        if (navCardBox != null) navCardBox.setVisibility(currentTab == 0 ? View.VISIBLE : View.GONE);
-        if (topCardBox != null) topCardBox.setVisibility(currentTab == 1 ? View.VISIBLE : View.GONE);
+        if (topActivePill != null && topTabsContainer != null) {
+            int innerW = topTabsContainer.getWidth();
+            if (innerW > 0) {
+                float slotW = innerW / 3f;
+                ViewGroup.LayoutParams lp = topActivePill.getLayoutParams();
+                int targetW = Math.round(slotW);
+                if (lp.width != targetW) {
+                    lp.width = targetW;
+                    topActivePill.setLayoutParams(lp);
+                }
+                topActivePill.setTranslationX(slotW * currentPageOffset);
+            }
+        }
+    }
+
+    private void animateCapsuleCompact(boolean compact) {
+        if (isWideLayout || bottomCapsule == null) return;
+        if (capsuleCompact == compact) return;
+        capsuleCompact = compact;
+        if (capsuleAnim != null) capsuleAnim.cancel();
+        capsuleAnim = ValueAnimator.ofFloat(compactProgress, compact ? 1f : 0f);
+        capsuleAnim.setDuration(220);
+        capsuleAnim.setInterpolator(new DecelerateInterpolator(1.4f));
+        capsuleAnim.addUpdateListener(a -> {
+            compactProgress = (float) a.getAnimatedValue();
+            applyCapsuleMorph();
+        });
+        capsuleAnim.start();
+    }
+
+    private void applyCapsuleMorph() {
+        if (bottomCapsule == null) return;
+        float p = compactProgress;
+        int w = Math.round(dp(288) + (dp(198) - dp(288)) * p);
+        int h = Math.round(dp(54) + (dp(40) - dp(54)) * p);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bottomCapsule.getLayoutParams();
+        if (lp.width != w || lp.height != h) {
+            lp.width = w;
+            lp.height = h;
+            bottomCapsule.setLayoutParams(lp);
+        }
+        float labelAlpha = Math.max(0f, Math.min(1f, 1f - p * 1.9f));
+        int labelH = Math.round(dp(13) * (1f - p));
+        for (int i = 0; i < 3; i++) {
+            if (tabLabelsViews[i] != null) {
+                tabLabelsViews[i].setAlpha(labelAlpha);
+                ViewGroup.LayoutParams tlp = tabLabelsViews[i].getLayoutParams();
+                tlp.height = labelH;
+                tabLabelsViews[i].setLayoutParams(tlp);
+            }
+        }
+        bottomCapsule.post(() -> {
+            updateGlidingPills(currentPageOffset);
+            invalidateBlurOverlays();
+        });
+    }
+
+    private void setSidebarExpanded(boolean expand) {
+        if (!isWideLayout || sidebarExpanded == expand) return;
+        sidebarExpanded = expand;
+        if (sidebarAnim != null) sidebarAnim.cancel();
+        sidebarAnim = ValueAnimator.ofFloat(sidebarProgress, expand ? 1f : 0f);
+        sidebarAnim.setDuration(240);
+        sidebarAnim.setInterpolator(new DecelerateInterpolator(1.5f));
+        sidebarAnim.addUpdateListener(a -> {
+            sidebarProgress = (float) a.getAnimatedValue();
+            applySidebarProgress();
+        });
+        sidebarAnim.start();
+    }
+
+    private void applySidebarProgress() {
+        if (!isWideLayout) return;
+        float p = sidebarProgress;
+        int sbW = dp(196);
+        int sbGap = dp(14);
+        if (innerSidebar != null) {
+            innerSidebar.setVisibility(p > 0.01f ? View.VISIBLE : View.INVISIBLE);
+            innerSidebar.setTranslationX(-(sbW + sbGap) * (1f - p));
+            innerSidebar.setAlpha(Math.min(1f, p * 1.4f));
+        }
+        if (innerTopPill != null) {
+            float pillAlpha = Math.max(0f, Math.min(1f, 1f - p * 1.65f));
+            innerTopPill.setAlpha(pillAlpha);
+            innerTopPill.setVisibility(pillAlpha > 0.02f ? View.VISIBLE : View.INVISIBLE);
+        }
+        if (sidebarRightHeader != null) {
+            float hdrAlpha = Math.max(0f, Math.min(1f, (p - 0.35f) / 0.65f));
+            sidebarRightHeader.setAlpha(hdrAlpha);
+            sidebarRightHeader.setTranslationX(dp(12) * (1f - p));
+            sidebarRightHeader.setVisibility(hdrAlpha > 0.02f ? View.VISIBLE : View.INVISIBLE);
+        }
+        if (pager != null) {
+            int startMargin = Math.round((sbW + sbGap) * p);
+            FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) pager.getLayoutParams();
+            if (plp.leftMargin != startMargin) {
+                plp.leftMargin = startMargin;
+                pager.setLayoutParams(plp);
+            }
+        }
+        invalidateBlurOverlays();
+    }
+
+    private void applyAdaptiveChrome(boolean wide) {
+        boolean changed = (wide != isWideLayout);
+        isWideLayout = wide;
+        if (bottomCapsule != null) bottomCapsule.setVisibility(wide ? View.GONE : View.VISIBLE);
+        if (coverHeader != null) coverHeader.setVisibility(wide ? View.GONE : View.VISIBLE);
+        if (innerTopPill != null) {
+            if (wide) {
+                applySidebarProgress();
+            } else {
+                innerTopPill.setVisibility(View.GONE);
+            }
+        }
+        if (innerSidebar != null && !wide) {
+            sidebarExpanded = false;
+            sidebarProgress = 0f;
+            innerSidebar.setVisibility(View.GONE);
+            if (sidebarRightHeader != null) sidebarRightHeader.setVisibility(View.GONE);
+            if (pager != null) {
+                FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) pager.getLayoutParams();
+                if (plp.leftMargin != 0) {
+                    plp.leftMargin = 0;
+                    pager.setLayoutParams(plp);
+                }
+            }
+        }
+        if (changed && !wide) {
+            capsuleCompact = false;
+            compactProgress = 0f;
+            applyCapsuleMorph();
+        }
+        if (rootLayout != null) {
+            rootLayout.post(() -> {
+                updateGlidingPills(currentPageOffset);
+                invalidateBlurOverlays();
+            });
+        }
+    }
+
+    private void updateTabUI() {
+        for (int i = 0; i < 3; i++) {
+            boolean sel = (i == currentTab);
+            if (tabIcons[i] != null) tabIcons[i].setColorFilter(sel ? accent : secondary);
+            if (tabLabelsViews[i] != null) tabLabelsViews[i].setTextColor(sel ? accent : secondary);
+            if (topTabViews[i] != null) topTabViews[i].setTextColor(sel ? accent : secondary);
+            if (sidebarRows[i] != null) {
+                sidebarRows[i].setBackground(sel
+                        ? roundRect(accentContainer, 14, 0, 0)
+                        : new RippleDrawable(ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 14, 0, 0)));
+                sidebarIcons[i].setColorFilter(sel ? accent : secondary);
+                sidebarLabels[i].setTextColor(sel ? accent : ink);
+            }
+        }
+        updateSidebarRightHeaderText();
+        updateGlidingPills(currentPageOffset);
+    }
+
+    private void updateSidebarRightHeaderText() {
+        if (sidebarPageTitle == null || sidebarPageHint == null) return;
+        if (currentTab == 0) {
+            sidebarPageTitle.setText(tr("导航与旋转", "Navigation"));
+            sidebarPageHint.setText(tr("旋转建议 · 手势横条 · 底栏占位", "Rotation · Gesture pill · Bottom inset"));
+        } else if (currentTab == 1) {
+            sidebarPageTitle.setText(tr("状态栏收窄", "Status Bar"));
+            sidebarPageHint.setText(tr("内屏四向紧凑 · 外屏借位高度", "Inner compact · Cover borrow height"));
+        } else {
+            sidebarPageTitle.setText(tr("设置与环境", "Settings"));
+            sidebarPageHint.setText(tr("外观配色 · 运行自检 · 一键还原", "Appearance · Diagnostics · Restore"));
+        }
     }
 
     private void maybeRunAutoUpdateCheck() {
@@ -1912,106 +2456,129 @@ public final class MainActivity extends Activity {
         return track;
     }
 
-    private void showSettingsDialog() {
-        if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
-        Dialog dialog = new Dialog(this);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+    private TextView addDiagRow(LinearLayout table, String key) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(9), dp(14), dp(9));
+        TextView k = text(key, 13f, secondary, false);
+        TextView v = text("--", 13f, ink, true);
+        v.setGravity(Gravity.END);
+        row.addView(k, new LinearLayout.LayoutParams(0, -2, 1f));
+        row.addView(v, new LinearLayout.LayoutParams(-2, -2));
+        table.addView(row, -1, -2);
+        return v;
+    }
 
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(roundRect(cardBg, 26, cardStroke, 1));
-        box.setPadding(dp(22), dp(20), dp(22), dp(18));
+    private void buildInlineSettingsPage(LinearLayout container) {
+        // Card A: Appearance & Language
+        LinearLayout appCard = card(container, tr("外观与语言", "Appearance & Language"));
+        LinearLayout appBody = new LinearLayout(this);
+        appBody.setOrientation(LinearLayout.VERTICAL);
+        appBody.setPadding(dp(20), dp(4), dp(20), dp(12));
 
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.addView(text(tr("设置", "Settings"), 19f, ink, true), new LinearLayout.LayoutParams(0, -2, 1f));
-        topBar.addView(chip("v" + UpdateChecker.getCurrentVersionName(this), accentContainer, accent));
-        box.addView(topBar, -1, -2);
-
-        // Theme Setting
-        TextView themeLabel = text(tr("主题设置", "Theme"), 13.5f, secondary, true);
-        LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(-1, -2);
-        t1.topMargin = dp(16);
-        box.addView(themeLabel, t1);
-
+        appBody.addView(text(tr("主题模式", "Theme"), 13f, secondary, true));
         String[] themeLabels = enMode
                 ? new String[]{"System", "Light", "Dark"}
                 : new String[]{"跟随系统", "浅色", "深色"};
         LinearLayout.LayoutParams s1 = new LinearLayout.LayoutParams(-1, -2);
         s1.topMargin = dp(8);
-        box.addView(makeDialogSegmented(themeLabels, themeMode, newMode -> {
-            prefs.edit().putInt("themeMode", newMode).apply();
-            dialog.dismiss();
+        appBody.addView(makeDialogSegmented(themeLabels, themeMode, newMode -> {
+            prefs.edit().putInt("themeMode", newMode).putInt("lastTab", 2).apply();
             recreate();
         }), s1);
 
-        // Language Setting
-        TextView langLabel = text(tr("语言设置", "Language"), 13.5f, secondary, true);
-        LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(-1, -2);
-        t2.topMargin = dp(16);
-        box.addView(langLabel, t2);
+        TextView colorLabel = text(tr("主题配色", "Accent Palette"), 13f, secondary, true);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.topMargin = dp(14);
+        appBody.addView(colorLabel, clp);
 
+        String[] paletteNames = enMode
+                ? new String[]{"Emerald", "Azure", "Violet", "Amber", "Rose", "Slate"}
+                : new String[]{"翡翠青", "晴空蓝", "鸢尾紫", "暖曦橙", "绯樱粉", "石墨灰"};
+        int[] swatches = dark
+                ? new int[]{0xff34d399, 0xff60b8ff, 0xffa78bfa, 0xfffcd377, 0xfff4729e, 0xffcbd5e1}
+                : new int[]{0xff0d8a6a, 0xff0078d4, 0xff5b4cd6, 0xffc45f12, 0xffbe3464, 0xff3b4759};
+        LinearLayout paletteGrid = new LinearLayout(this);
+        paletteGrid.setOrientation(LinearLayout.VERTICAL);
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            if (r > 0) rlp.topMargin = dp(8);
+            for (int c = 0; c < 3; c++) {
+                final int idx = r * 3 + c;
+                boolean sel = (idx == accentMode);
+                LinearLayout pill = new LinearLayout(this);
+                pill.setOrientation(LinearLayout.HORIZONTAL);
+                pill.setGravity(Gravity.CENTER);
+                pill.setPadding(dp(8), dp(10), dp(8), dp(10));
+                pill.setBackground(roundRect(sel ? accentContainer : pillBg, 14, sel ? accent : 0, sel ? 1.2f : 0));
+                pill.setClickable(true);
+                pill.setFocusable(true);
+                View dot = new View(this);
+                dot.setBackground(roundRect(swatches[idx], 999, 0, 0));
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(10), dp(10));
+                dlp.rightMargin = dp(6);
+                pill.addView(dot, dlp);
+                pill.addView(text(paletteNames[idx], 12.5f, sel ? accent : secondary, true));
+                pill.setOnClickListener(v -> {
+                    if (idx == accentMode) return;
+                    prefs.edit().putInt("accentMode", idx).putInt("lastTab", 2).apply();
+                    recreate();
+                });
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, -2, 1f);
+                if (c > 0) plp.leftMargin = dp(8);
+                row.addView(pill, plp);
+            }
+            paletteGrid.addView(row, rlp);
+        }
+        LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(-1, -2);
+        cslp.topMargin = dp(8);
+        appBody.addView(paletteGrid, cslp);
+
+        TextView langLabel = text(tr("显示语言", "Language"), 13f, secondary, true);
+        LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(-1, -2);
+        t2.topMargin = dp(14);
+        appBody.addView(langLabel, t2);
         String[] langLabels = new String[]{tr("跟随系统", "System"), "简体中文", "English"};
         LinearLayout.LayoutParams s2 = new LinearLayout.LayoutParams(-1, -2);
         s2.topMargin = dp(8);
-        box.addView(makeDialogSegmented(langLabels, langMode, newMode -> {
-            prefs.edit().putInt("langMode", newMode).apply();
-            dialog.dismiss();
+        appBody.addView(makeDialogSegmented(langLabels, langMode, newMode -> {
+            prefs.edit().putInt("langMode", newMode).putInt("lastTab", 2).apply();
             recreate();
         }), s2);
+        appCard.addView(appBody, -1, -2);
 
-        // Environment Diagnostics strip inside Settings
-        TextView envLabel = text(tr("运行环境自检", "Environment Check"), 13.5f, secondary, true);
-        LinearLayout.LayoutParams t3 = new LinearLayout.LayoutParams(-1, -2);
-        t3.topMargin = dp(16);
-        box.addView(envLabel, t3);
+        // Card B: Environment Diagnostics (FluentWoL recessed parameter table)
+        LinearLayout envCard = card(container, tr("运行环境自检", "Environment Diagnostics"));
+        LinearLayout table = new LinearLayout(this);
+        table.setOrientation(LinearLayout.VERTICAL);
+        table.setBackground(roundRect(pillBg, 16, 0, 0));
+        table.setPadding(0, dp(4), 0, dp(4));
+        envValSysUi = addDiagRow(table, tr("LSPosed 系统界面", "LSPosed SystemUI"));
+        envValFw = addDiagRow(table, tr("LSPosed 系统框架", "LSPosed Framework"));
+        envValKsu = addDiagRow(table, "KernelSU / Root");
+        envValPill = addDiagRow(table, tr("系统手势提示线", "System Gesture Pill"));
+        envValScreen = addDiagRow(table, tr("当前屏幕", "Current Display"));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
+        tlp.setMargins(dp(16), dp(2), dp(16), dp(8));
+        envCard.addView(table, tlp);
 
-        HorizontalScrollView envScroll = new HorizontalScrollView(this);
-        envScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout envRow = new LinearLayout(this);
-        envRow.setOrientation(LinearLayout.HORIZONTAL);
-        boolean sysUiOk = prefs.getLong("loaded", 0) > 0;
-        boolean fwMismatch = (activePortRro > 0 && activePortRro < 140 && lastPortraitCutoutTop > activePortRro)
-                || (activeOuterRro > 0 && activeOuterRro < 126 && lastOuterCutoutTop > activeOuterRro);
-        boolean pillHidden = isSystemGestureLineHidden();
-        envRow.addView(chip(sysUiOk ? tr("● 系统界面", "● SystemUI") : tr("○ 系统界面未注入", "○ SystemUI"),
-                sysUiOk ? accentContainer : amberContainer, sysUiOk ? accent : amberAccent));
-        LinearLayout.LayoutParams eg = new LinearLayout.LayoutParams(-2, -2);
-        eg.leftMargin = dp(6);
-        envRow.addView(chip(!fwMismatch ? tr("● 系统框架", "● Framework") : tr("! 框架未同步", "! Framework"),
-                !fwMismatch ? accentContainer : amberContainer, !fwMismatch ? accent : amberAccent), eg);
-        LinearLayout.LayoutParams eg2 = new LinearLayout.LayoutParams(-2, -2);
-        eg2.leftMargin = dp(6);
-        boolean ksuOk = ksuProbed && rootGrantedState && ksuAvailableState;
-        envRow.addView(chip(ksuOk ? tr("● KernelSU", "● KernelSU") : tr("○ 无 KSU/Root", "○ No KSU"),
-                ksuOk ? accentContainer : pillBg, ksuOk ? accent : secondary), eg2);
-        LinearLayout.LayoutParams eg3 = new LinearLayout.LayoutParams(-2, -2);
-        eg3.leftMargin = dp(6);
-        envRow.addView(chip(!pillHidden ? tr("● 手势线正常", "● Pill OK") : tr("! 提示线已隐藏", "! Pill Hidden"),
-                !pillHidden ? accentContainer : amberContainer, !pillHidden ? accent : amberAccent), eg3);
-        envScroll.addView(envRow, new LinearLayout.LayoutParams(-2, -2));
-        LinearLayout.LayoutParams eslp = new LinearLayout.LayoutParams(-1, -2);
-        eslp.topMargin = dp(8);
-        box.addView(envScroll, eslp);
+        // Card C: Updates & Maintenance
+        LinearLayout maintCard = card(container, tr("更新与维护", "Updates & Maintenance"));
+        LinearLayout maintBody = new LinearLayout(this);
+        maintBody.setOrientation(LinearLayout.VERTICAL);
+        maintBody.setPadding(dp(16), 0, dp(16), dp(6));
 
-        // Divider
-        View sep = new View(this);
-        sep.setBackgroundColor(divider);
-        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f)));
-        sepLp.topMargin = dp(16);
-        sepLp.bottomMargin = dp(6);
-        box.addView(sep, sepLp);
-
-        // Auto-check updates toggle row
         LinearLayout autoUpdRow = new LinearLayout(this);
         autoUpdRow.setOrientation(LinearLayout.HORIZONTAL);
         autoUpdRow.setGravity(Gravity.CENTER_VERTICAL);
-        autoUpdRow.setPadding(dp(4), dp(8), dp(2), dp(8));
+        autoUpdRow.setPadding(dp(4), dp(10), dp(2), dp(10));
         LinearLayout autoUpdTexts = new LinearLayout(this);
         autoUpdTexts.setOrientation(LinearLayout.VERTICAL);
-        autoUpdTexts.addView(text(tr("打开应用时自动检查更新", "Auto-Check Updates on Launch"), 14.5f, ink, true));
-        TextView autoSub = text(tr("每 24 小时静默检查一次 · 零后台耗电", "Once per 24h on open · Zero background drain"), 11.5f, secondary, false);
+        autoUpdTexts.addView(text(tr("打开应用时自动检查更新", "Auto-Check Updates on Launch"), 15f, ink, true));
+        TextView autoSub = text(tr("每 24 小时静默检测 · 零后台耗电", "Every 24h on open · Zero background drain"), 12f, secondary, false);
         LinearLayout.LayoutParams aslp = new LinearLayout.LayoutParams(-1, -2);
         aslp.topMargin = dp(2);
         autoUpdTexts.addView(autoSub, aslp);
@@ -2022,64 +2589,28 @@ public final class MainActivity extends Activity {
         autoUpdRow.addView(autoUpdTexts, atlp);
         autoUpdRow.addView(autoSw, new LinearLayout.LayoutParams(-2, -2));
         autoUpdRow.setOnClickListener(v -> autoSw.toggle());
-        box.addView(autoUpdRow, -1, -2);
+        maintBody.addView(autoUpdRow, -1, -2);
 
-        // Check for Updates row
         settingsUpdateBadge = chip(checkingUpdate ? tr("检测中…", "Checking…") : tr("检查", "Check"),
                 checkingUpdate ? amberContainer : accentContainer,
                 checkingUpdate ? amberAccent : accent);
-        LinearLayout updRow = makeSettingsActionRow(
+        maintBody.addView(makeSettingsActionRow(
                 tr("立即检查更新", "Check for Updates Now"),
                 tr("大陆直连 CDN 优先 · 自动回退 GitHub", "China CDN first · GitHub fallback"),
-                settingsUpdateBadge, true, this::triggerUpdateCheck);
-        box.addView(updRow, -1, -2);
+                settingsUpdateBadge, true, this::triggerUpdateCheck), -1, -2);
 
-        // GitHub Repository row
-        LinearLayout ghRow = makeSettingsActionRow(
+        maintBody.addView(makeSettingsActionRow(
                 tr("GitHub 项目主页", "GitHub Repository"),
                 "github.com/Lcmagi/FoldNav · GPL-3.0",
-                chip(tr("打开", "Open"), pillBg, secondary), false, () -> {
-                    dialog.dismiss();
-                    openUrl(UpdateChecker.REPO_URL);
-                });
-        box.addView(ghRow, -1, -2);
+                chip(tr("打开", "Open"), pillBg, secondary), false, () -> openUrl(UpdateChecker.REPO_URL)), -1, -2);
 
-        // One-tap Factory Restore row (uninstall KSU RRO + clean show_rotation_suggestions + reset switches)
-        LinearLayout restoreRow = makeSettingsActionRow(
+        maintBody.addView(makeSettingsActionRow(
                 tr("一键彻底还原原厂", "One-Tap Factory Restore"),
-                tr("卸载前推荐：清理 KSU 高度模块与旋转建议键值，免输命令",
+                tr("卸载前推荐：清理 KSU 模块与旋转建议键值，免输命令",
                    "Before uninstalling: removes KSU RRO & rotation DB key"),
-                chip(tr("还原", "Reset"), dark ? 0xff3b1818 : 0xfffee2e2, dangerInk), false, () -> {
-                    dialog.dismiss();
-                    confirmFactoryRestore();
-                });
-        box.addView(restoreRow, -1, -2);
+                chip(tr("还原", "Reset"), dark ? 0xff3b1818 : 0xfffee2e2, dangerInk), false, this::confirmFactoryRestore), -1, -2);
 
-        // Close button
-        TextView doneBtn = text(tr("完成", "Done"), 14.5f, ink, true);
-        doneBtn.setGravity(Gravity.CENTER);
-        doneBtn.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(rippleColor),
-                roundRect(pillBg, 999, 0, 0),
-                roundRect(0xffffffff, 999, 0, 0)));
-        doneBtn.setClickable(true);
-        doneBtn.setFocusable(true);
-        doneBtn.setOnClickListener(v -> dialog.dismiss());
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, dp(42));
-        dlp.topMargin = dp(12);
-        box.addView(doneBtn, dlp);
-
-        dialog.setContentView(box);
-        Window win = dialog.getWindow();
-        if (win != null) {
-            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            int width = Math.min(dp(364), getResources().getDisplayMetrics().widthPixels - dp(36));
-            win.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-            win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            win.setDimAmount(0.45f);
-        }
-        activeDialog = dialog;
-        dialog.show();
+        maintCard.addView(maintBody, -1, -2);
     }
 
     private LinearLayout makeSettingsActionRow(String title, String subtitle, TextView rightBadge,
@@ -2414,8 +2945,8 @@ public final class MainActivity extends Activity {
                     : tr("重启失败，请检查 Root 授权", "Restart failed, check Root permission");
             runOnUiThread(() -> {
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show();
-                if (succeeded && !framework && scroll != null) {
-                    scroll.postDelayed(this::refresh, 3500);
+                if (succeeded && !framework && rootLayout != null) {
+                    rootLayout.postDelayed(this::refresh, 3500);
                 }
             });
         }).start();
@@ -2440,7 +2971,26 @@ public final class MainActivity extends Activity {
         probeKsuStateAsync();
     }
 
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (rootLayout != null) rootLayout.requestApplyInsets();
+    }
+
+    @Override public void onBackPressed() {
+        if (isWideLayout && sidebarExpanded) {
+            setSidebarExpanded(false);
+            return;
+        }
+        if (currentTab != 0) {
+            selectTab(0);
+            return;
+        }
+        super.onBackPressed();
+    }
+
     @Override protected void onDestroy() {
+        if (sidebarAnim != null) sidebarAnim.cancel();
+        if (capsuleAnim != null) capsuleAnim.cancel();
         if (powerPopup != null && powerPopup.isShowing()) powerPopup.dismiss();
         if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
         super.onDestroy();
@@ -2474,97 +3024,65 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
 
-        scroll = new ScrollView(this);
-        scroll.setBackgroundColor(canvas);
-        scroll.setFillViewport(true);
-        scroll.setForceDarkAllowed(false);
+        currentTab = Math.max(0, Math.min(2, prefs.getInt("lastTab", 0)));
+        prefs.edit().remove("lastTab").apply();
 
-        page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(page, -1, -2);
+        rootLayout = new FrameLayout(this);
 
-        // Top Header Bar
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(4), dp(4), dp(2), dp(6));
+        // ===== Strict Sibling Backdrop Source (silk gradient + SwipePager) =====
+        backdropSource = new FrameLayout(this);
+        GradientDrawable silkBg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, new int[]{canvas, silkEnd});
+        backdropSource.setBackground(silkBg);
 
-        LinearLayout titleWrap = new LinearLayout(this);
-        titleWrap.setOrientation(LinearLayout.HORIZONTAL);
-        titleWrap.setGravity(Gravity.CENTER_VERTICAL);
-        TextView appName = text("FoldNav", 28, ink, true);
-        appName.setLetterSpacing(-0.02f);
-        titleWrap.addView(appName);
+        pager = new SwipePager(this);
+        for (int i = 0; i < 3; i++) {
+            ScrollView sv = new ScrollView(this);
+            sv.setBackgroundColor(Color.TRANSPARENT);
+            sv.setFillViewport(true);
+            sv.setClipToPadding(false);
+            sv.setForceDarkAllowed(false);
+            sv.setVerticalScrollBarEnabled(false);
+            sv.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
+                int dy = sy - osy;
+                if (dy > 6 && sy > dp(20)) animateCapsuleCompact(true);
+                else if (dy < -6 || sy <= dp(4)) animateCapsuleCompact(false);
+                invalidateBlurOverlays();
+            });
+            LinearLayout body = new LinearLayout(this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            sv.addView(body, -1, -2);
+            scrollPages[i] = sv;
+            pageBodies[i] = body;
+            pager.addView(sv, -1, -1);
+        }
+        pager.setListener(new SwipePager.Listener() {
+            @Override public void onPageScrolled(float pageOffset) {
+                updateGlidingPills(pageOffset);
+                invalidateBlurOverlays();
+            }
+            @Override public void onPageSelected(int pageIdx) {
+                currentTab = pageIdx;
+                animateCapsuleCompact(false);
+                updateTabUI();
+                updateEnvironmentBanner();
+                invalidateBlurOverlays();
+            }
+        });
+        backdropSource.addView(pager, new FrameLayout.LayoutParams(-1, -1));
+        rootLayout.addView(backdropSource, new FrameLayout.LayoutParams(-1, -1));
 
-        TextView verBadge = chip("v" + UpdateChecker.getCurrentVersionName(this), accentContainer, accent);
-        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-2, -2);
-        vlp.leftMargin = dp(10);
-        titleWrap.addView(verBadge, vlp);
+        // ===== Miuix Progressive Immersive Status-Bar + Top-Bar Blur Overlay =====
+        int topTint = (canvas & 0x00ffffff) | ((dark ? 0x8f : 0x7a) << 24);
+        int topFallback = (canvas & 0x00ffffff) | ((dark ? 0xe0 : 0xd6) << 24);
+        topProgressiveBlur = new BackdropBlurView(
+                this, backdropSource, dp(22), 0f, true, topTint, topFallback);
+        rootLayout.addView(topProgressiveBlur, new FrameLayout.LayoutParams(-1, dp(104), Gravity.TOP));
 
-        header.addView(titleWrap, new LinearLayout.LayoutParams(0, -2, 1f));
+        // ===== PAGE 0: Navigation & Rotation =====
+        LinearLayout navPage = pageBodies[0];
 
-        settingsBtn = headerIconButton(R.drawable.ic_settings, tr("设置", "Settings"), v -> showSettingsDialog());
-        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(dp(44), dp(44));
-        sblp.rightMargin = dp(10);
-        header.addView(settingsBtn, sblp);
-
-        powerBtn = headerIconButton(R.drawable.ic_power, tr("重启选项", "Restart options"), this::showPowerMenu);
-        header.addView(powerBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        page.addView(header, -1, -2);
-
-        // Hero Status Card
-        hero = new LinearLayout(this);
-        hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setBackground(roundRect(accentContainer, 24, accentStroke, 1));
-        hero.setPadding(dp(20), dp(18), dp(20), dp(16));
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
-        hlp.topMargin = dp(10);
-        page.addView(hero, hlp);
-
-        heroTitle = text("", 16.5f, accent, true);
-        heroSub = text("", 12.5f, secondary, false);
-        heroSub.setLineSpacing(dp(2), 1f);
-        LinearLayout.LayoutParams hslp = new LinearLayout.LayoutParams(-1, -2);
-        hslp.topMargin = dp(4);
-        hero.addView(heroTitle);
-        hero.addView(heroSub, hslp);
-
-        HorizontalScrollView chipsScroll = new HorizontalScrollView(this);
-        chipsScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout chipsRow1 = new LinearLayout(this);
-        chipsRow1.setOrientation(LinearLayout.HORIZONTAL);
-        chipsRow1.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams clp1 = new LinearLayout.LayoutParams(-1, -2);
-        clp1.topMargin = dp(12);
-        chipTop = chip(tr("状态栏 -- px", "Bar -- px"), cardBg, ink);
-        chipBottom = chip(tr("底占位 -- px", "Nav -- px"), cardBg, ink);
-        chipRro = chip(tr("全局 --", "Global --"), cardBg, accent);
-        chipScreen = chip(tr("检测中", "Detecting"), cardBg, accent);
-
-        chipsRow1.addView(chipTop, new LinearLayout.LayoutParams(-2, -2));
-        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
-        gap.leftMargin = dp(6);
-        chipsRow1.addView(chipBottom, gap);
-        LinearLayout.LayoutParams gap2 = new LinearLayout.LayoutParams(-2, -2);
-        gap2.leftMargin = dp(6);
-        chipsRow1.addView(chipRro, gap2);
-        LinearLayout.LayoutParams gap3 = new LinearLayout.LayoutParams(-2, -2);
-        gap3.leftMargin = dp(6);
-        chipsRow1.addView(chipScreen, gap3);
-        chipsScroll.addView(chipsRow1, new LinearLayout.LayoutParams(-2, -2));
-        hero.addView(chipsScroll, clp1);
-
-        heroActionBtn = text("", 13.5f, onAccent, true);
-        heroActionBtn.setGravity(Gravity.CENTER);
-        heroActionBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
-        heroActionBtn.setClickable(true);
-        heroActionBtn.setFocusable(true);
-        heroActionBtn.setVisibility(View.GONE);
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
-        alp.topMargin = dp(12);
-        hero.addView(heroActionBtn, alp);
-
-        // Foreground Auto-Update Banner (hidden unless a newer version is found)
+        // Auto-Update Banner & Environment Warning Banner (at top of Page 0)
         updateBanner = new LinearLayout(this);
         updateBanner.setOrientation(LinearLayout.HORIZONTAL);
         updateBanner.setGravity(Gravity.CENTER_VERTICAL);
@@ -2583,10 +3101,9 @@ public final class MainActivity extends Activity {
             if (pendingUpdateResult != null) showUpdateDialog(pendingUpdateResult);
         });
         LinearLayout.LayoutParams ublp = new LinearLayout.LayoutParams(-1, -2);
-        ublp.topMargin = dp(10);
-        page.addView(updateBanner, ublp);
+        ublp.topMargin = dp(8);
+        navPage.addView(updateBanner, ublp);
 
-        // Environment Self-Check Warning Banner (hidden when environment is healthy)
         envBanner = new LinearLayout(this);
         envBanner.setOrientation(LinearLayout.HORIZONTAL);
         envBanner.setGravity(Gravity.CENTER_VERTICAL);
@@ -2597,80 +3114,382 @@ public final class MainActivity extends Activity {
         envBannerText.setLineSpacing(dp(2), 1f);
         envBanner.addView(envBannerText, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams eblp = new LinearLayout.LayoutParams(-1, -2);
-        eblp.topMargin = dp(10);
-        page.addView(envBanner, eblp);
+        eblp.topMargin = dp(8);
+        navPage.addView(envBanner, eblp);
 
-        // Fluent 2 × Miuix 2-Tab Segmented Switcher
-        LinearLayout tabTrack = new LinearLayout(this);
-        tabTrack.setOrientation(LinearLayout.HORIZONTAL);
-        tabTrack.setBackground(roundRect(cardBg, 18, cardStroke, 1));
-        tabTrack.setPadding(dp(5), dp(5), dp(5), dp(5));
-        LinearLayout.LayoutParams tblp = new LinearLayout.LayoutParams(-1, -2);
-        tblp.topMargin = dp(14);
-        String[] tabLabels = enMode
-                ? new String[]{"Navigation & Rotation", "Status Bar Compact"}
-                : new String[]{"导航与旋转", "状态栏收窄"};
-        for (int i = 0; i < 2; i++) {
-            final int tabIdx = i;
-            TextView tab = text(tabLabels[i], 14f, secondary, true);
-            tab.setGravity(Gravity.CENTER);
-            tab.setMinHeight(dp(40));
-            tab.setClickable(true);
-            tab.setFocusable(true);
-            tab.setOnClickListener(v -> {
-                if (currentTab == tabIdx) return;
-                currentTab = tabIdx;
-                updateTabUI();
-                updateEnvironmentBanner();
-            });
-            tabViews[i] = tab;
-            tabTrack.addView(tab, new LinearLayout.LayoutParams(0, -2, 1f));
-        }
-        page.addView(tabTrack, tblp);
+        hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setBackground(fluentCardBg(cardBg, 24));
+        hero.setElevation(dp(dark ? 6 : 2));
+        hero.setPadding(dp(20), dp(16), dp(20), dp(16));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+        hlp.topMargin = dp(8);
+        navPage.addView(hero, hlp);
 
-        // Tab 0: Rotation Suggestion & Gesture Navigation
-        navCardBox = card(null);
-        addMasterToggleRow(navCardBox);
-        navCardBox.addView(makeDivider());
-        addRotationSection(navCardBox);
-        navCardBox.addView(makeDivider());
-        hideRow = addChildToggleRow(navCardBox, tr("隐藏手势横条", "Hide Gesture Pill"),
+        LinearLayout heroTopLine = new LinearLayout(this);
+        heroTopLine.setOrientation(LinearLayout.HORIZONTAL);
+        heroTopLine.setGravity(Gravity.CENTER_VERTICAL);
+        heroTitle = text("", 16f, ink, true);
+        heroStatusPill = chip(tr("○ 检测中", "○ Checking"), pillBg, secondary);
+        heroTopLine.addView(heroTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(-2, -2);
+        splp.leftMargin = dp(8);
+        heroTopLine.addView(heroStatusPill, splp);
+        hero.addView(heroTopLine, -1, -2);
+
+        heroSub = text("", 12.5f, secondary, false);
+        heroSub.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams hslp = new LinearLayout.LayoutParams(-1, -2);
+        hslp.topMargin = dp(5);
+        hero.addView(heroSub, hslp);
+
+        HorizontalScrollView chipsScroll = new HorizontalScrollView(this);
+        chipsScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipsRow1 = new LinearLayout(this);
+        chipsRow1.setOrientation(LinearLayout.HORIZONTAL);
+        chipsRow1.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams clp1 = new LinearLayout.LayoutParams(-1, -2);
+        clp1.topMargin = dp(12);
+        chipRotState = chip(tr("旋转 --", "Rot --"), pillBg, accent);
+        chipBottom = chip(tr("底占位 -- px", "Nav -- px"), pillBg, ink);
+        chipPillState = chip(tr("横条 --", "Pill --"), pillBg, secondary);
+        chipScreen = chip(tr("检测中", "Detecting"), pillBg, secondary);
+
+        chipsRow1.addView(chipRotState, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
+        gap.leftMargin = dp(6);
+        chipsRow1.addView(chipBottom, gap);
+        LinearLayout.LayoutParams gap2 = new LinearLayout.LayoutParams(-2, -2);
+        gap2.leftMargin = dp(6);
+        chipsRow1.addView(chipPillState, gap2);
+        LinearLayout.LayoutParams gap3 = new LinearLayout.LayoutParams(-2, -2);
+        gap3.leftMargin = dp(6);
+        chipsRow1.addView(chipScreen, gap3);
+        chipsScroll.addView(chipsRow1, new LinearLayout.LayoutParams(-2, -2));
+        hero.addView(chipsScroll, clp1);
+
+        heroActionBtn = text("", 13.5f, onAccent, true);
+        heroActionBtn.setGravity(Gravity.CENTER);
+        heroActionBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
+        heroActionBtn.setClickable(true);
+        heroActionBtn.setFocusable(true);
+        heroActionBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+        alp.topMargin = dp(12);
+        hero.addView(heroActionBtn, alp);
+
+        LinearLayout navCard = card(navPage, null);
+        addMasterToggleRow(navCard);
+        addRotationSection(navCard);
+        hideRow = addChildToggleRow(navCard, tr("隐藏手势横条", "Hide Gesture Pill"),
                 tr("视觉隐藏小白条 · 保留系统旋转建议链路",
                    "Hides pill visually while keeping rotation button"), "hide", true);
-        navCardBox.addView(makeDivider());
-        clearRow = addChildToggleRow(navCardBox, tr("移除底部导航栏占位", "Remove Bottom Nav Inset"),
+        clearRow = addChildToggleRow(navCard, tr("移除底部导航栏占位", "Remove Bottom Nav Inset"),
                 tr("收回底部 66 px 空白 · 不影响手势触发",
                    "Reclaims 66 px bottom space cleanly"), "clear", false);
 
-        // Tab 1: Status Bar Compact (Inner & Optional Cover)
-        topCardBox = card(null);
-        addKsuModuleRow(topCardBox);
-        topCardBox.addView(makeDivider());
-        addTierSelectorSection(topCardBox);
-        topCardBox.addView(makeDivider());
-        addOuterScreenSection(topCardBox);
-        topCardBox.addView(makeDivider());
-        addAdvancedDrawer(topCardBox);
+        // ===== PAGE 1: Status Bar Compact =====
+        LinearLayout barPage = pageBodies[1];
 
-        TextView footer = text(tr(
-                "LSPosed 勾选「系统界面」与「系统框架」· 右上角齿轮含环境自检与一键还原",
-                "Check SystemUI & Framework in LSPosed · Tap gear for diagnostics & factory restore"),
-                11.5f, muted, false);
-        footer.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-1, -2);
-        flp.topMargin = dp(18);
-        page.addView(footer, flp);
+        barHero = new LinearLayout(this);
+        barHero.setOrientation(LinearLayout.VERTICAL);
+        barHero.setBackground(fluentCardBg(cardBg, 24));
+        barHero.setElevation(dp(dark ? 6 : 2));
+        barHero.setPadding(dp(20), dp(16), dp(20), dp(16));
+        LinearLayout.LayoutParams bhlp = new LinearLayout.LayoutParams(-1, -2);
+        bhlp.topMargin = dp(8);
+        barPage.addView(barHero, bhlp);
 
-        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+        LinearLayout barHeroTop = new LinearLayout(this);
+        barHeroTop.setOrientation(LinearLayout.HORIZONTAL);
+        barHeroTop.setGravity(Gravity.CENTER_VERTICAL);
+        barHeroTitle = text("", 16f, ink, true);
+        barHeroPill = chip(tr("○ 检测中", "○ Checking"), pillBg, secondary);
+        barHeroTop.addView(barHeroTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout.LayoutParams bhplp = new LinearLayout.LayoutParams(-2, -2);
+        bhplp.leftMargin = dp(8);
+        barHeroTop.addView(barHeroPill, bhplp);
+        barHero.addView(barHeroTop, -1, -2);
+
+        barHeroSub = text("", 12.5f, secondary, false);
+        barHeroSub.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams bhslp = new LinearLayout.LayoutParams(-1, -2);
+        bhslp.topMargin = dp(5);
+        barHero.addView(barHeroSub, bhslp);
+
+        HorizontalScrollView barChipsScroll = new HorizontalScrollView(this);
+        barChipsScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout barChipsRow = new LinearLayout(this);
+        barChipsRow.setOrientation(LinearLayout.HORIZONTAL);
+        barChipsRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams bclp = new LinearLayout.LayoutParams(-1, -2);
+        bclp.topMargin = dp(12);
+        barChipTop = chip(tr("状态栏 -- px", "Bar -- px"), pillBg, ink);
+        barChipInner = chip(tr("内屏 --", "Inner --"), pillBg, accent);
+        barChipOuter = chip(tr("外屏 --", "Cover --"), pillBg, secondary);
+        barChipScreen = chip(tr("检测中", "Detecting"), pillBg, secondary);
+        barChipsRow.addView(barChipTop, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams bg1 = new LinearLayout.LayoutParams(-2, -2);
+        bg1.leftMargin = dp(6);
+        barChipsRow.addView(barChipInner, bg1);
+        LinearLayout.LayoutParams bg2 = new LinearLayout.LayoutParams(-2, -2);
+        bg2.leftMargin = dp(6);
+        barChipsRow.addView(barChipOuter, bg2);
+        LinearLayout.LayoutParams bg3 = new LinearLayout.LayoutParams(-2, -2);
+        bg3.leftMargin = dp(6);
+        barChipsRow.addView(barChipScreen, bg3);
+        barChipsScroll.addView(barChipsRow, new LinearLayout.LayoutParams(-2, -2));
+        barHero.addView(barChipsScroll, bclp);
+
+        barHeroActionBtn = text("", 13.5f, onAccent, true);
+        barHeroActionBtn.setGravity(Gravity.CENTER);
+        barHeroActionBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
+        barHeroActionBtn.setClickable(true);
+        barHeroActionBtn.setFocusable(true);
+        barHeroActionBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams bhalp = new LinearLayout.LayoutParams(-1, -2);
+        bhalp.topMargin = dp(12);
+        barHero.addView(barHeroActionBtn, bhalp);
+
+        LinearLayout ksuCard = card(barPage, null);
+        addKsuModuleRow(ksuCard);
+        addTierSelectorSection(ksuCard);
+        addAdvancedDrawer(ksuCard);
+
+        LinearLayout outerCard = card(barPage, null);
+        addOuterScreenSection(outerCard);
+
+        // ===== PAGE 2: Settings =====
+        buildInlineSettingsPage(pageBodies[2]);
+
+        // ===== FLOATING CHROME 1: Compact Cover Top Brand (hidden on wide inner screen) =====
+        coverHeader = new LinearLayout(this);
+        coverHeader.setOrientation(LinearLayout.HORIZONTAL);
+        coverHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView coverBrand = text("FoldNav", 24, ink, true);
+        coverBrand.setLetterSpacing(-0.02f);
+        coverHeader.addView(coverBrand);
+        TextView verBadge = chip("v" + UpdateChecker.getCurrentVersionName(this), accentContainer, accent);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-2, -2);
+        vlp.leftMargin = dp(8);
+        coverHeader.addView(verBadge, vlp);
+        FrameLayout.LayoutParams chLp = new FrameLayout.LayoutParams(-2, dp(44), Gravity.TOP | Gravity.START);
+        rootLayout.addView(coverHeader, chLp);
+
+        // ===== FLOATING CHROME 2: Inner Wide Screen Top-Left Frosted Floating Nav Pill =====
+        int glassFill = dark ? 0xeb151922 : 0xf5ffffff;
+        int glassTint = dark ? 0xb8151922 : 0xc8ffffff;
+        int glassRimCol = dark ? 0x26ffffff : cardStroke;
+
+        innerTopPill = new FrameLayout(this);
+        innerTopPill.setElevation(dp(10));
+        innerTopPillBlur = new BackdropBlurView(
+                this, backdropSource, dp(20), dp(22), false, glassTint, glassFill);
+        innerTopPill.addView(innerTopPillBlur, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout innerTopContent = new LinearLayout(this);
+        innerTopContent.setOrientation(LinearLayout.HORIZONTAL);
+        innerTopContent.setGravity(Gravity.CENTER_VERTICAL);
+        innerTopContent.setBackground(roundRect(Color.TRANSPARENT, 999, glassRimCol, 0.75f));
+        innerTopContent.setPadding(dp(6), dp(4), dp(6), dp(4));
+
+        ImageButton sbOpenBtn = new ImageButton(this);
+        sbOpenBtn.setImageResource(R.drawable.ic_sidebar);
+        sbOpenBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        sbOpenBtn.setColorFilter(ink);
+        sbOpenBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        sbOpenBtn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 999, 0, 0)));
+        sbOpenBtn.setOnClickListener(v -> setSidebarExpanded(true));
+        innerTopContent.addView(sbOpenBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        TextView pillBrand = text("FoldNav", 14.5f, ink, true);
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(-2, -2);
+        pblp.leftMargin = dp(4);
+        pblp.rightMargin = dp(10);
+        innerTopContent.addView(pillBrand, pblp);
+
+        topTabsContainer = new FrameLayout(this);
+        topActivePill = new View(this);
+        topActivePill.setBackground(roundRect(accentContainer, 999, 0, 0));
+        topTabsContainer.addView(topActivePill, new FrameLayout.LayoutParams(dp(72), dp(36)));
+
+        LinearLayout topTabsRow = new LinearLayout(this);
+        topTabsRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] tabNames = enMode
+                ? new String[]{"Nav", "Status Bar", "Settings"}
+                : new String[]{"导航", "状态栏", "设置"};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            TextView tv = text(tabNames[i], 13f, secondary, true);
+            tv.setGravity(Gravity.CENTER);
+            tv.setSingleLine(true);
+            tv.setClickable(true);
+            tv.setFocusable(true);
+            tv.setOnClickListener(v -> selectTab(idx));
+            topTabViews[i] = tv;
+            topTabsRow.addView(tv, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        }
+        topTabsContainer.addView(topTabsRow, new FrameLayout.LayoutParams(-1, dp(36)));
+        innerTopContent.addView(topTabsContainer, new LinearLayout.LayoutParams(dp(216), dp(36)));
+        innerTopPill.addView(innerTopContent, new FrameLayout.LayoutParams(-1, dp(44)));
+        innerTopPill.setVisibility(View.GONE);
+        rootLayout.addView(innerTopPill, new FrameLayout.LayoutParams(dp(346), dp(44), Gravity.TOP | Gravity.START));
+
+        // ===== FLOATING CHROME 2B: Right-Pane Title & Hint (Visible When Sidebar Is Expanded) =====
+        sidebarRightHeader = new LinearLayout(this);
+        sidebarRightHeader.setOrientation(LinearLayout.HORIZONTAL);
+        sidebarRightHeader.setGravity(Gravity.CENTER_VERTICAL);
+        sidebarPageTitle = text("", 21f, ink, true);
+        sidebarPageTitle.setLetterSpacing(-0.02f);
+        sidebarPageTitle.setSingleLine(true);
+        sidebarRightHeader.addView(sidebarPageTitle, new LinearLayout.LayoutParams(-2, -2));
+
+        sidebarPageHint = text("", 12.5f, secondary, false);
+        sidebarPageHint.setSingleLine(true);
+        sidebarPageHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams srhLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        srhLp.leftMargin = dp(12);
+        sidebarRightHeader.addView(sidebarPageHint, srhLp);
+        sidebarRightHeader.setVisibility(View.GONE);
+        rootLayout.addView(sidebarRightHeader, new FrameLayout.LayoutParams(-1, dp(44), Gravity.TOP | Gravity.START));
+
+        // ===== FLOATING CHROME 3: Top-Right Locked Power Action Button =====
+        powerBtn = headerIconButton(R.drawable.ic_power, tr("重启选项", "Restart options"), this::showPowerMenu);
+        powerBtn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor),
+                roundRect(glassFill, 999, glassRimCol, 0.75f),
+                roundRect(0xffffffff, 999, 0, 0)));
+        powerBtn.setElevation(dp(10));
+        rootLayout.addView(powerBtn, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP | Gravity.END));
+
+        // ===== FLOATING CHROME 4: Inner Wide Screen Collapsible Frosted Left Sidebar =====
+        innerSidebar = new FrameLayout(this);
+        innerSidebar.setElevation(dp(14));
+        innerSidebar.setVisibility(View.GONE);
+        innerSidebarBlur = new BackdropBlurView(
+                this, backdropSource, dp(22), dp(26), false, glassTint, glassFill);
+        innerSidebar.addView(innerSidebarBlur, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout sidebarContent = new LinearLayout(this);
+        sidebarContent.setOrientation(LinearLayout.VERTICAL);
+        sidebarContent.setBackground(roundRect(Color.TRANSPARENT, 26, glassRimCol, 0.75f));
+        sidebarContent.setPadding(dp(12), dp(14), dp(12), dp(14));
+
+        LinearLayout sbTop = new LinearLayout(this);
+        sbTop.setOrientation(LinearLayout.HORIZONTAL);
+        sbTop.setGravity(Gravity.CENTER_VERTICAL);
+        sbTop.setPadding(dp(4), 0, dp(4), dp(12));
+        ImageButton sbCloseBtn = new ImageButton(this);
+        sbCloseBtn.setImageResource(R.drawable.ic_sidebar);
+        sbCloseBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        sbCloseBtn.setColorFilter(accent);
+        sbCloseBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        sbCloseBtn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor), roundRect(accentContainer, 999, 0, 0), roundRect(0xffffffff, 999, 0, 0)));
+        sbCloseBtn.setOnClickListener(v -> setSidebarExpanded(false));
+        sbTop.addView(sbCloseBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        TextView sbBrand = text("FoldNav", 17f, ink, true);
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(0, -2, 1f);
+        sblp.leftMargin = dp(10);
+        sbTop.addView(sbBrand, sblp);
+        sidebarContent.addView(sbTop, -1, -2);
+
+        int[] tabIconRes = {R.drawable.ic_nav, R.drawable.ic_statusbar, R.drawable.ic_settings};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(11), dp(12), dp(11));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setOnClickListener(v -> selectTab(idx));
+            ImageView iv = new ImageView(this);
+            iv.setImageResource(tabIconRes[i]);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            row.addView(iv, new LinearLayout.LayoutParams(dp(19), dp(19)));
+            TextView tv = text(tabNames[i], 14f, ink, true);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
+            tlp.leftMargin = dp(10);
+            row.addView(tv, tlp);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.topMargin = dp(4);
+            sidebarContent.addView(row, rlp);
+            sidebarRows[i] = row;
+            sidebarIcons[i] = iv;
+            sidebarLabels[i] = tv;
+        }
+        View sbSpacer = new View(this);
+        sidebarContent.addView(sbSpacer, new LinearLayout.LayoutParams(-1, 0, 1f));
+        sidebarStatusPill = chip(tr("○ 检测中", "○ Checking"), pillBg, secondary);
+        sidebarStatusPill.setGravity(Gravity.CENTER);
+        sidebarContent.addView(sidebarStatusPill, new LinearLayout.LayoutParams(-1, -2));
+        innerSidebar.addView(sidebarContent, new FrameLayout.LayoutParams(-1, -1));
+
+        FrameLayout.LayoutParams sbLp = new FrameLayout.LayoutParams(dp(196), -1, Gravity.START);
+        rootLayout.addView(innerSidebar, sbLp);
+
+        // ===== FLOATING CHROME 5: Outer Cover Screen Frosted Scroll-Morphing Bottom Capsule =====
+        bottomCapsule = new FrameLayout(this);
+        bottomCapsule.setElevation(dp(12));
+        bottomCapsuleBlur = new BackdropBlurView(
+                this, backdropSource, dp(20), dp(27), false, glassTint, glassFill);
+        bottomCapsule.addView(bottomCapsuleBlur, new FrameLayout.LayoutParams(-1, -1));
+
+        FrameLayout bottomInner = new FrameLayout(this);
+        bottomInner.setBackground(roundRect(Color.TRANSPARENT, 999, glassRimCol, 0.75f));
+        bottomInner.setPadding(dp(4), dp(4), dp(4), dp(4));
+
+        bottomActivePill = new View(this);
+        bottomActivePill.setBackground(roundRect(accentContainer, 999, 0, 0));
+        bottomInner.addView(bottomActivePill, new FrameLayout.LayoutParams(dp(92), -1));
+
+        LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        bottomRow.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < 3; i++) {
+            final int tabIdx = i;
+            LinearLayout slot = new LinearLayout(this);
+            slot.setOrientation(LinearLayout.VERTICAL);
+            slot.setGravity(Gravity.CENTER);
+            slot.setClickable(true);
+            slot.setFocusable(true);
+            slot.setOnClickListener(v -> selectTab(tabIdx));
+
+            ImageView iv = new ImageView(this);
+            iv.setImageResource(tabIconRes[i]);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            slot.addView(iv, new LinearLayout.LayoutParams(dp(19), dp(19)));
+
+            TextView tv = text(tabNames[i], 10f, secondary, true);
+            tv.setSingleLine(true);
+            tv.setIncludeFontPadding(false);
+            tv.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams tvlp = new LinearLayout.LayoutParams(-2, dp(13));
+            tvlp.topMargin = dp(2);
+            slot.addView(tv, tvlp);
+
+            tabSlots[i] = slot;
+            tabIcons[i] = iv;
+            tabLabelsViews[i] = tv;
+            bottomRow.addView(slot, new LinearLayout.LayoutParams(0, -1, 1f));
+        }
+        bottomInner.addView(bottomRow, new FrameLayout.LayoutParams(-1, -1));
+        bottomCapsule.addView(bottomInner, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams capLp = new FrameLayout.LayoutParams(dp(288), dp(54), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        capLp.bottomMargin = dp(18);
+        rootLayout.addView(bottomCapsule, capLp);
+
+        rootLayout.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets safe = insets.getInsets(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             DisplayMetrics dm = v.getResources().getDisplayMetrics();
-            int side = Math.max(dp(18), (dm.widthPixels - dp(560)) / 2);
-            page.setPadding(side + safe.left, dp(12) + safe.top, side + safe.right, dp(32) + safe.bottom);
+            lastSafeTop = safe.top;
+            lastSafeLeft = safe.left;
+            lastSafeRight = safe.right;
+            lastNavBottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
 
-            int statusTop = insets.getInsets(WindowInsets.Type.statusBars()).top;
-            int navBottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
-            int cutoutTop = insets.getInsets(WindowInsets.Type.displayCutout()).top;
             Display d = getDisplay();
             Display.Mode m = d != null ? d.getMode() : null;
             boolean isInner;
@@ -2678,10 +3497,67 @@ public final class MainActivity extends Activity {
                 int pw = m.getPhysicalWidth(), ph = m.getPhysicalHeight();
                 isInner = Math.min(pw, ph) == 1672 && Math.max(pw, ph) == 2364;
             } else {
-                isInner = Math.min(dm.widthPixels, dm.heightPixels) >= dp(550);
+                isInner = getResources().getConfiguration().smallestScreenWidthDp >= 560;
             }
-            chipTop.setText(tr("状态栏 ", "Bar ") + statusTop + " px");
-            chipBottom.setText(tr("底占位 ", "Nav ") + navBottom + " px");
+            applyAdaptiveChrome(isInner);
+
+            int topChromeMargin = safe.top + dp(10);
+            if (topProgressiveBlur != null) {
+                FrameLayout.LayoutParams tblp = (FrameLayout.LayoutParams) topProgressiveBlur.getLayoutParams();
+                int blurH = topChromeMargin + dp(62);
+                if (tblp.height != blurH) {
+                    tblp.height = blurH;
+                    topProgressiveBlur.setLayoutParams(tblp);
+                }
+            }
+            int sideEdge = dp(16);
+            FrameLayout.LayoutParams chp = (FrameLayout.LayoutParams) coverHeader.getLayoutParams();
+            chp.topMargin = topChromeMargin;
+            chp.leftMargin = safe.left + sideEdge;
+            coverHeader.setLayoutParams(chp);
+
+            FrameLayout.LayoutParams itp = (FrameLayout.LayoutParams) innerTopPill.getLayoutParams();
+            itp.topMargin = topChromeMargin;
+            itp.leftMargin = safe.left + sideEdge;
+            innerTopPill.setLayoutParams(itp);
+
+            if (sidebarRightHeader != null) {
+                FrameLayout.LayoutParams srhp = (FrameLayout.LayoutParams) sidebarRightHeader.getLayoutParams();
+                srhp.topMargin = topChromeMargin;
+                srhp.leftMargin = safe.left + dp(196 + 14 + 20);
+                srhp.rightMargin = safe.right + sideEdge + dp(44 + 12);
+                sidebarRightHeader.setLayoutParams(srhp);
+            }
+
+            FrameLayout.LayoutParams pwp = (FrameLayout.LayoutParams) powerBtn.getLayoutParams();
+            pwp.topMargin = topChromeMargin;
+            pwp.rightMargin = safe.right + sideEdge;
+            powerBtn.setLayoutParams(pwp);
+
+            FrameLayout.LayoutParams sbp = (FrameLayout.LayoutParams) innerSidebar.getLayoutParams();
+            sbp.topMargin = topChromeMargin;
+            sbp.bottomMargin = Math.max(dp(16), lastNavBottom + dp(12));
+            sbp.leftMargin = safe.left + dp(14);
+            innerSidebar.setLayoutParams(sbp);
+
+            int capsuleMargin = lastNavBottom >= dp(12) ? (lastNavBottom + dp(8)) : (lastNavBottom + dp(16));
+            FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) bottomCapsule.getLayoutParams();
+            if (clp.bottomMargin != capsuleMargin) {
+                clp.bottomMargin = capsuleMargin;
+                bottomCapsule.setLayoutParams(clp);
+            }
+
+            int sidePad = isInner ? dp(20) : Math.max(dp(16), (dm.widthPixels - dp(560)) / 2);
+            int topContentPad = topChromeMargin + dp(52);
+            int bottomContentPad = isInner ? (lastNavBottom + dp(24)) : (capsuleMargin + dp(76));
+            for (int i = 0; i < 3; i++) {
+                pageBodies[i].setPadding(sidePad + safe.left, topContentPad, sidePad + safe.right, bottomContentPad);
+            }
+
+            int statusTop = insets.getInsets(WindowInsets.Type.statusBars()).top;
+            int cutoutTop = insets.getInsets(WindowInsets.Type.displayCutout()).top;
+            if (barChipTop != null) barChipTop.setText(tr("当前状态栏 ", "Bar ") + statusTop + " px");
+            chipBottom.setText(tr("底占位 ", "Nav ") + lastNavBottom + " px");
             boolean isLand = dm.widthPixels > dm.heightPixels;
             if (isInner && !isLand && cutoutTop > 0 && lastPortraitCutoutTop != cutoutTop) {
                 lastPortraitCutoutTop = cutoutTop;
@@ -2690,20 +3566,29 @@ public final class MainActivity extends Activity {
                 lastOuterCutoutTop = cutoutTop;
                 updateVisualState();
             }
-            chipScreen.setText(isInner
+            String screenStr = isInner
                     ? (isLand ? tr("内屏 横屏", "Inner Land") : tr("内屏 竖屏", "Inner Port"))
-                    : tr("外屏", "Cover"));
+                    : tr("外屏", "Cover");
+            chipScreen.setText(screenStr);
+            if (barChipScreen != null) barChipScreen.setText(screenStr);
+            if (envValScreen != null) {
+                envValScreen.setText(screenStr + " · " + statusTop + " px");
+                envValScreen.setTextColor(ink);
+            }
             return insets;
         });
 
-        setContentView(scroll);
-        scroll.post(() -> {
-            WindowInsetsController controller = scroll.getWindowInsetsController();
+        setContentView(rootLayout);
+        rootLayout.post(() -> {
+            WindowInsetsController controller = rootLayout.getWindowInsetsController();
             if (controller != null) {
                 int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                         | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
                 controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
             }
+            pager.setCurrentPage(currentTab, false);
+            updateGlidingPills(currentTab);
+            invalidateBlurOverlays();
         });
         syncControlsFromState();
         refresh();

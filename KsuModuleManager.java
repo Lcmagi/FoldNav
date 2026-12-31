@@ -323,7 +323,7 @@ final class KsuModuleManager {
         int vc = portH * 1000 + landH;
         String moduleProp = "id=" + MOD_ID + "\n"
                 + "name=FoldNav 全局状态栏高度 (RRO)\n"
-                + "version=v1.4-p" + portH + "-l" + landH + (outerEnable ? ("-o" + outerH) : "") + "\n"
+                + "version=v1.5-p" + portH + "-l" + landH + (outerEnable ? ("-o" + outerH) : "") + "\n"
                 + "versionCode=" + vc + "\n"
                 + "author=Lcmagi\n"
                 + "description=Managed by FoldNav app. Static RROs: inner portrait=" + portH

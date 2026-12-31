@@ -12,6 +12,29 @@ public final class ConfigProvider extends ContentProvider {
 
     @Override public boolean onCreate() { return true; }
 
+    static String computeSysUiFingerprint(SharedPreferences prefs) {
+        boolean enabled = prefs.getBoolean("enabled", false);
+        if (!enabled) return "off";
+        boolean hide = prefs.getBoolean("hide", false);
+        boolean clear = prefs.getBoolean("clear", false);
+        boolean rotEnabled = prefs.contains("rotationEnabled")
+                ? prefs.getBoolean("rotationEnabled", false)
+                : (prefs.contains("rotationMode") && prefs.getInt("rotationMode", 0) != 0);
+        int rotScope = prefs.contains("rotationScope")
+                ? prefs.getInt("rotationScope", 1)
+                : (prefs.getInt("rotationMode", 1) == 2 ? 2 : 1);
+        int rotationMode = rotEnabled ? rotScope : 0;
+        boolean compact = prefs.getBoolean("experimentalLayout", false);
+        int portH = prefs.getInt("height", 96);
+        int landH = prefs.getInt("landHeight", 76);
+        int defaultPortPad = Math.max(0, Math.min(52, portH - 68));
+        int defaultLandPad = Math.max(0, Math.min(40, landH - 52));
+        int portPad = prefs.getInt("portPad", defaultPortPad);
+        int landPad = prefs.getInt("landPad", defaultLandPad);
+        return "on:" + (hide ? 1 : 0) + ":" + (clear ? 1 : 0) + ":" + rotationMode
+                + ":" + (compact ? 1 : 0) + ":" + portH + ":" + landH + ":" + portPad + ":" + landPad;
+    }
+
     @Override public Bundle call(String method, String arg, Bundle extras) {
         if (!"load".equals(method) || !"com.android.systemui".equals(getCallingPackage())) {
             throw new SecurityException("SystemUI only");
@@ -41,7 +64,8 @@ public final class ConfigProvider extends ContentProvider {
         result.putInt("landPad", prefs.getInt("landPad", defaultLandPad));
         result.putInt("paddingDelta", prefs.getInt("paddingDelta", defaultPortPad - 58));
         prefs.edit().putLong("loaded", System.currentTimeMillis())
-                .putInt("version", prefs.getInt("revision", 0)).apply();
+                .putInt("version", prefs.getInt("revision", 0))
+                .putString("appliedFp", computeSysUiFingerprint(prefs)).apply();
         return result;
     }
 

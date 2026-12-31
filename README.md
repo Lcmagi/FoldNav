@@ -1,6 +1,6 @@
 # FoldNav
 
-面向 **Xiaomi 18 Fold（`lhasa` / HyperOS 4 / Android API 35+）** 展开内屏与外屏的界面优化模块，已将 **LSPosed 模块**与**全局状态栏高度 KernelSU 静态 RRO（内屏竖/横屏 + 可选外屏借位预设）**整合为单一应用（**v1.4**），无需单独刷入额外 ZIP 包。
+面向 **Xiaomi 18 Fold（`lhasa` / HyperOS 4 / Android API 35+）** 展开内屏与外屏的界面优化模块，已将 **LSPosed 模块**与**全局状态栏高度 KernelSU 静态 RRO（内屏竖/横屏 + 可选外屏借位预设）**整合为单一应用（**v1.5**），无需单独刷入额外 ZIP 包。
 
 ## 主要功能
 
@@ -18,7 +18,7 @@ FoldNav 聚焦解决小米 18 Fold 的两项核心痛点：
 - **竖屏挖孔安全区同步 + 超级岛对齐**：勾选「系统框架」后，仅在竖屏（`ROTATION_0`）下将 `DisplayCutout.safeInsetTop` 同步对齐到激活的 RRO 高度，解决酷安等遵循 `displayCutout` 的应用竖屏顶栏压字问题（保留硬件挖孔几何定义不动）；同时自动居中对齐内屏超级岛悬浮胶囊。
 - **总开关一关全关 + 首次开启提示**：新装默认所有功能关闭，首次开启核心功能时弹出前置/风险提醒；关闭「启用 FoldNav」总开关将自动联动卸载 KernelSU 高度模块并停用全部功能。
 
-> 采用 **Fluent 2 × Miuix** 精简双标签页结构（**导航与旋转** / **状态栏收窄**），内屏与外屏均可一屏直达；内置**运行环境自动自检**（自动识别系统手势提示线、LSPosed 系统界面/系统框架、KernelSU/Root 与旧版模块）与**前台轻量自动检查更新**（每 24 小时打开应用时走中国大陆直连 `jsDelivr CDN` 静默检测，零后台耗电）；右上角**齿轮图标**内置主题/语言切换、环境自检状态、自动更新开关与**一键彻底还原原厂**。
+> 采用 **Fluent 2 × Miuix** 三标签页折叠屏自适应架构（**导航** / **状态栏** / **设置**），原生零依赖硬件 `RenderNode` 120Hz 实时渐进毛玻璃沉浸顶栏：外屏配备随滑动缩放形变的底部悬浮毛玻璃胶囊，内屏支持左上角悬浮胶囊与左侧常驻侧边栏无缝并排切换；支持**配置回撤检测**（点回原状态自动取消待重启提醒）、导航/状态栏**分栏独立生效状态卡**、6 套主题配色、**运行环境自检**、**前台轻量自动检查更新**（每 24 小时走大陆 `jsDelivr CDN` 静默检测，零后台耗电）与**一键彻底还原原厂**。
 
 ## 界面预览
 
@@ -31,8 +31,8 @@ FoldNav 聚焦解决小米 18 Fold 的两项核心痛点：
 ### 1. 前置设置（保留旋转建议的关键）
 进入 **系统设置 → 桌面 → 系统导航方式 → 全面屏手势**，**关闭系统自带的「隐藏手势提示线」**（保持系统侧小白条开启，否则系统不会触发旋转建议；视觉隐藏与去底部留白交由 FoldNav 处理）。
 
-### 2. 安装与启用 FoldNav v1.4
-1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-v1.4.apk` 并安装（v1.2/v1.3 用户可在应用内「⚙ 设置 → 检查更新」直连更新）。
+### 2. 安装与启用 FoldNav v1.5
+1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-v1.5.apk` 并安装（旧版用户可在应用内「设置 → 立即检查更新」直连更新）。
 2. 在 **LSPosed** 中启用 `FoldNav`，作用域勾选：
    - **「系统界面」（`com.android.systemui`）**（必需）
    - **「系统框架」（`android`）**（推荐：用于内存接管折叠屏旋转建议默认开关，以及同步竖屏挖孔安全区避免顶栏压字）
@@ -42,7 +42,7 @@ FoldNav 聚焦解决小米 18 Fold 的两项核心痛点：
    - **开启全局状态栏收窄**：打开「全局状态栏高度模块（KernelSU RRO）」（授予 Root 权限），选择内屏档位（推荐 **紧凑：`竖 96 / 横 76 px`**），可选开启「外屏状态栏收窄（推荐 **`76 px`** 借位模式）」，点击顶部 **「立即软重启生效」**（约 12 秒）。
 
 ### 3. 彻底卸载与恢复原厂（免输命令）
-- **推荐步骤**：打开 FoldNav → 点击右上角 **⚙ 设置 → 「一键彻底还原原厂」**（自动卸载 KernelSU 高度模块、清理 `@idmap` 缓存、清除 `show_rotation_suggestions` 键值并关闭全部开关）→ 软重启（或卸载本应用后重启手机）即可 **100% 恢复出厂原厂状态，无任何残留**。
+- **推荐步骤**：打开 FoldNav → 切至 **「设置」页 → 「一键彻底还原原厂」**（自动卸载 KernelSU 高度模块、清理 `@idmap` 缓存、清除 `show_rotation_suggestions` 键值并关闭全部开关）→ 软重启（或卸载本应用后重启手机）即可 **100% 恢复出厂原厂状态，无任何残留**。
 - **若已直接卸载旧版仍有残留**：可临时装回 v1.3 点一次「一键彻底还原原厂」，或在 KernelSU 管理器卸载 `FoldNav 全局状态栏高度 (RRO)`、用 SetEdit 删除 `Secure → show_rotation_suggestions`（或执行 `settings put secure show_rotation_suggestions 0`）后重启。
 - **临时 Root 用户**：直接硬重启回到无 Root 状态即可 100% 恢复原厂状态栏与系统行为。
 
@@ -87,12 +87,13 @@ FoldNav 聚焦解决小米 18 Fold 的两项核心痛点：
 
 ```text
 .
-├── AndroidManifest.xml          # FoldNav v1.4 清单（包名 local.foldnav）
+├── AndroidManifest.xml          # FoldNav v1.5 清单（包名 local.foldnav）
 ├── FoldNav.java                 # SystemUI 与 system_server 轻量 Hook 逻辑
-├── ConfigProvider.java          # 仅限 SystemUI 读取的跨进程配置提供者
+├── ConfigProvider.java          # 仅限 SystemUI 读取的跨进程配置提供者（含回撤指纹）
 ├── KsuModuleManager.java        # 内置 KernelSU 双静态 RRO 模块部署与挂载管理
-├── UpdateChecker.java           # 大陆直连 CDN + GitHub API 多源手动检查更新
-├── MainActivity.java            # 原生中英双语自适应界面（4 档联动 + 高级微调 + 齿轮设置弹窗）
+├── UpdateChecker.java           # 大陆直连 CDN + GitHub API 多源检查更新
+├── SwipePager.java              # 零依赖 120Hz 横向分页容器
+├── MainActivity.java            # 原生中英双语 Fluent 2 × Miuix 三标签自适应界面（含 120Hz 实时毛玻璃）
 ├── update.json                  # 在线版本清单与大陆下载镜像配置
 ├── assets/xposed_init           # Xposed 入口声明
 ├── res/                         # 图标、主题样式与默认作用域（SystemUI + 系统框架）
