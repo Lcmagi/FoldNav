@@ -27,6 +27,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -41,6 +42,37 @@ import java.util.Date;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
+    private static final class Tier {
+        final String name;
+        final String tag;
+        final String desc;
+        final int portH;
+        final int landH;
+        final int portPad;
+        final int landPad;
+
+        Tier(String name, String tag, String desc, int portH, int landH, int portPad, int landPad) {
+            this.name = name;
+            this.tag = tag;
+            this.desc = desc;
+            this.portH = portH;
+            this.landH = landH;
+            this.portPad = portPad;
+            this.landPad = landPad;
+        }
+    }
+
+    // Calibrated linked portrait/landscape tiers for Xiaomi 18 Fold (41px icon strip, r=142px corners).
+    // Top padding leaves comfortable breathing space below the top bezel while trimming wasted bottom gap,
+    // and portrait icon bottom stays <= landscape height on Comfort/Compact to prevent cross-rotation overlap.
+    private static final Tier[] TIERS = {
+            new Tier("舒适", null, "观感舒展 · 跨向零重叠", 110, 92, 42, 34),
+            new Tier("紧凑", "推荐", "呼吸感与空间最平衡", 96, 76, 28, 24),
+            new Tier("超紧凑", null, "更高屏占比 · 紧贴内容", 88, 66, 24, 16),
+            new Tier("极致", null, "极限压缩 · 偶需切向重开", 80, 56, 18, 10)
+    };
+    private static final int DEFAULT_TIER_INDEX = 1; // 紧凑 (96 / 76)
+
     private boolean dark;
     private int canvas, cardBg, cardStroke, pillBg, accent, accentContainer, accentStroke;
     private int amberAccent, amberContainer, amberStroke, dangerInk, popupBg, popupStroke;
@@ -49,22 +81,47 @@ public final class MainActivity extends Activity {
     private SharedPreferences prefs;
     private ScrollView scroll;
     private LinearLayout page, hero;
-    private TextView heroTitle, heroSub;
-    private TextView chipTop, chipBottom, chipScreen;
-    private TextView rotationHint, paddingHint, heightHint;
-    private TextView[] segmentViews = new TextView[3];
+    private TextView heroTitle, heroSub, heroActionBtn;
+    private TextView chipTop, chipBottom, chipRro, chipScreen;
+    private TextView rotationHint, ksuDesc, layoutDesc, layoutLockBadge;
+
+    private LinearLayout ksuRow, layoutRow, tierSection, advToggleRow, advPanel;
+    private Switch ksuSwitch, layoutSwitch;
+    private TextView tierSummaryHint, advToggleLabel, advCustomBadge, advChevron;
+
+    private final LinearLayout[] tierCards = new LinearLayout[TIERS.length];
+    private final TextView[] tierTitles = new TextView[TIERS.length];
+    private final TextView[] tierTags = new TextView[TIERS.length];
+    private final TextView[] tierMetrics = new TextView[TIERS.length];
+    private final TextView[] tierDescs = new TextView[TIERS.length];
+
+    private TextView portHBadge, landHBadge, portPadBadge, landPadBadge;
+    private SeekBar portHSlider, landHSlider, portPadSlider, landPadSlider;
+
+    private final TextView[] segmentViews = new TextView[3];
     private final int[] segmentModes = {1, 0, 2};
-    private LinearLayout heightRow, paddingRow;
-    private SeekBar heightSlider, paddingSlider;
     private ImageButton powerBtn;
     private PopupWindow powerPopup;
     private Dialog confirmDialog;
-    private volatile boolean restarting;
+
     private int currentRotationMode = 1;
+    private int activePortRro = -1;
+    private int activeLandRro = -1;
+    private int lastPortraitCutoutTop = -1;
+    private int ksuConfiguredPort = -1;
+    private int ksuConfiguredLand = -1;
+    private boolean ksuModuleInstalled;
+    private boolean ksuBusy;
+    private boolean advExpanded;
+    private boolean suppressEvents;
+    private volatile boolean restarting;
+
     private final SharedPreferences.OnSharedPreferenceChangeListener prefsListener =
             (sp, key) -> {
                 if ("loaded".equals(key) || "version".equals(key)) {
                     runOnUiThread(() -> {
+                        activePortRro = KsuModuleManager.getActivePortRroHeight(this);
+                        activeLandRro = KsuModuleManager.getActiveLandRroHeight(this);
                         refresh();
                         if (scroll != null) scroll.requestApplyInsets();
                     });
@@ -145,9 +202,9 @@ public final class MainActivity extends Activity {
     }
 
     private TextView chip(String content, int bg, int fg) {
-        TextView badge = text(content, 12, fg, true);
+        TextView badge = text(content, 11.5f, fg, true);
         badge.setBackground(roundRect(bg, 999, 0, 0));
-        badge.setPadding(dp(11), dp(5), dp(11), dp(5));
+        badge.setPadding(dp(10), dp(4.5f), dp(10), dp(4.5f));
         badge.setSingleLine(true);
         return badge;
     }
@@ -234,6 +291,7 @@ public final class MainActivity extends Activity {
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView t = text(title, 15.5f, ink, true);
         TextView d = text(desc, 12.5f, secondary, false);
+        d.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
         dlp.topMargin = dp(2);
         texts.addView(t);
@@ -253,23 +311,287 @@ public final class MainActivity extends Activity {
         parent.addView(row, -1, -2);
     }
 
-    private LinearLayout addSliderRow(LinearLayout parent, String name, String key, int min, int max, int initial) {
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(20), dp(14), dp(20), dp(10));
+    private void addKsuModuleRow(LinearLayout parent) {
+        ksuRow = new LinearLayout(this);
+        ksuRow.setOrientation(LinearLayout.HORIZONTAL);
+        ksuRow.setGravity(Gravity.CENTER_VERTICAL);
+        ksuRow.setPadding(dp(20), dp(14), dp(18), dp(14));
+        ksuRow.setClickable(true);
+        ksuRow.setFocusable(true);
+        ksuRow.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 16, 0, 0)));
 
-        LinearLayout topLine = new LinearLayout(this);
-        topLine.setOrientation(LinearLayout.HORIZONTAL);
-        topLine.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text(name, 15f, ink, true);
-        TextView badge = chip((prefs.getInt(key, initial)) + " px", accentContainer, accent);
-        topLine.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-        topLine.addView(badge, new LinearLayout.LayoutParams(-2, -2));
-        wrap.addView(topLine, -1, -2);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = text("全局状态栏高度模块（KernelSU RRO）", 15.5f, ink, true);
+        ksuDesc = text("", 12.5f, secondary, false);
+        ksuDesc.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+        dlp.topMargin = dp(3);
+        texts.addView(t);
+        texts.addView(ksuDesc, dlp);
 
+        boolean initialKsu = prefs.getBoolean("ksuEnabled", activePortRro > 0);
+        ksuSwitch = modernSwitch(initialKsu);
+        ksuSwitch.setOnCheckedChangeListener((view, checked) -> {
+            if (suppressEvents) return;
+            applyKsuAsync(checked, getSelectedPortHeight(), getSelectedLandHeight(), true);
+        });
+        ksuRow.setOnClickListener(v -> {
+            if (!ksuBusy && ksuSwitch.isEnabled()) ksuSwitch.toggle();
+        });
+
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        textLp.rightMargin = dp(14);
+        ksuRow.addView(texts, textLp);
+        ksuRow.addView(ksuSwitch, new LinearLayout.LayoutParams(-2, -2));
+        parent.addView(ksuRow, -1, -2);
+    }
+
+    private void addInterlockedLayoutRow(LinearLayout parent) {
+        layoutRow = new LinearLayout(this);
+        layoutRow.setOrientation(LinearLayout.HORIZONTAL);
+        layoutRow.setGravity(Gravity.CENTER_VERTICAL);
+        layoutRow.setPadding(dp(20), dp(14), dp(18), dp(14));
+        layoutRow.setClickable(true);
+        layoutRow.setFocusable(true);
+        layoutRow.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 16, 0, 0)));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout titleLine = new LinearLayout(this);
+        titleLine.setOrientation(LinearLayout.HORIZONTAL);
+        titleLine.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = text("调整内屏四向布局", 15.5f, ink, true);
+        layoutLockBadge = chip("已由 KSU 模块锁定", accentContainer, accent);
+        layoutLockBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
+        blp.leftMargin = dp(8);
+        titleLine.addView(t);
+        titleLine.addView(layoutLockBadge, blp);
+
+        layoutDesc = text("", 12.5f, secondary, false);
+        layoutDesc.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+        dlp.topMargin = dp(3);
+        texts.addView(titleLine);
+        texts.addView(layoutDesc, dlp);
+
+        layoutSwitch = modernSwitch(prefs.getBoolean("experimentalLayout", false));
+        layoutSwitch.setOnCheckedChangeListener((view, checked) -> {
+            if (suppressEvents) return;
+            if (isLayoutLocked()) {
+                suppressEvents = true;
+                layoutSwitch.setChecked(true);
+                suppressEvents = false;
+                return;
+            }
+            save(prefs.edit().putBoolean("experimentalLayout", checked));
+        });
+        layoutRow.setOnClickListener(v -> {
+            if (!isLayoutLocked()) layoutSwitch.toggle();
+        });
+
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        textLp.rightMargin = dp(14);
+        layoutRow.addView(texts, textLp);
+        layoutRow.addView(layoutSwitch, new LinearLayout.LayoutParams(-2, -2));
+        parent.addView(layoutRow, -1, -2);
+    }
+
+    private void addTierSelectorSection(LinearLayout parent) {
+        tierSection = new LinearLayout(this);
+        tierSection.setOrientation(LinearLayout.VERTICAL);
+        tierSection.setPadding(dp(18), dp(14), dp(18), dp(12));
+
+        TextView heading = text("横竖屏联动档位", 15f, ink, true);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+        hlp.leftMargin = dp(2);
+        tierSection.addView(heading, hlp);
+
+        for (int rowIdx = 0; rowIdx < 2; rowIdx++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.topMargin = dp(10);
+            for (int colIdx = 0; colIdx < 2; colIdx++) {
+                final int idx = rowIdx * 2 + colIdx;
+                Tier tier = TIERS[idx];
+
+                LinearLayout tile = new LinearLayout(this);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setPadding(dp(14), dp(12), dp(14), dp(12));
+                tile.setClickable(true);
+                tile.setFocusable(true);
+                tile.setOnClickListener(v -> selectTier(idx));
+
+                LinearLayout topRow = new LinearLayout(this);
+                topRow.setOrientation(LinearLayout.HORIZONTAL);
+                topRow.setGravity(Gravity.CENTER_VERTICAL);
+                TextView nameView = text(tier.name, 15.5f, ink, true);
+                topRow.addView(nameView, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                TextView tagView = chip(tier.tag != null ? tier.tag : "", accentContainer, accent);
+                tagView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                tagView.setPadding(dp(7), dp(2.5f), dp(7), dp(2.5f));
+                tagView.setVisibility(tier.tag != null ? View.VISIBLE : View.GONE);
+                topRow.addView(tagView, new LinearLayout.LayoutParams(-2, -2));
+
+                TextView metricView = text("竖 " + tier.portH + " · 横 " + tier.landH + " px", 12.5f, accent, true);
+                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-1, -2);
+                mlp.topMargin = dp(5);
+
+                TextView descView = text(tier.desc, 11.5f, secondary, false);
+                descView.setLineSpacing(dp(1.5f), 1f);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+                dlp.topMargin = dp(3);
+
+                tile.addView(topRow, -1, -2);
+                tile.addView(metricView, mlp);
+                tile.addView(descView, dlp);
+
+                tierCards[idx] = tile;
+                tierTitles[idx] = nameView;
+                tierTags[idx] = tagView;
+                tierMetrics[idx] = metricView;
+                tierDescs[idx] = descView;
+
+                LinearLayout.LayoutParams tileLp = new LinearLayout.LayoutParams(0, -1, 1f);
+                if (colIdx == 0) tileLp.rightMargin = dp(10);
+                row.addView(tile, tileLp);
+            }
+            tierSection.addView(row, rlp);
+        }
+
+        tierSummaryHint = text("", 12f, secondary, false);
+        tierSummaryHint.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams shlp = new LinearLayout.LayoutParams(-1, -2);
+        shlp.topMargin = dp(10);
+        shlp.leftMargin = dp(2);
+        tierSection.addView(tierSummaryHint, shlp);
+
+        parent.addView(tierSection, -1, -2);
+    }
+
+    private void addAdvancedDrawer(LinearLayout parent) {
+        advToggleRow = new LinearLayout(this);
+        advToggleRow.setOrientation(LinearLayout.HORIZONTAL);
+        advToggleRow.setGravity(Gravity.CENTER_VERTICAL);
+        advToggleRow.setPadding(dp(20), dp(13), dp(20), dp(13));
+        advToggleRow.setClickable(true);
+        advToggleRow.setFocusable(true);
+        advToggleRow.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 16, 0, 0)));
+
+        advToggleLabel = text("高级微调（自定义高度与文字位置）", 14f, secondary, true);
+        advCustomBadge = chip("自定义", amberContainer, amberAccent);
+        advCustomBadge.setVisibility(View.GONE);
+        advChevron = text("展开 ▾", 12.5f, muted, true);
+
+        advToggleRow.addView(advToggleLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(-2, -2);
+        cblp.rightMargin = dp(8);
+        advToggleRow.addView(advCustomBadge, cblp);
+        advToggleRow.addView(advChevron, new LinearLayout.LayoutParams(-2, -2));
+        advToggleRow.setOnClickListener(v -> {
+            advExpanded = !advExpanded;
+            updateAdvancedVisibility();
+        });
+        parent.addView(advToggleRow, -1, -2);
+
+        advPanel = new LinearLayout(this);
+        advPanel.setOrientation(LinearLayout.VERTICAL);
+        advPanel.setPadding(dp(20), dp(4), dp(20), dp(12));
+        advPanel.setVisibility(View.GONE);
+
+        // 1. Portrait height slider
+        portHBadge = chip("", accentContainer, accent);
+        int portSteps = (KsuModuleManager.MAX_PORT_HEIGHT - KsuModuleManager.MIN_PORT_HEIGHT) / KsuModuleManager.STEP;
+        portHSlider = addCompactSlider(advPanel, "竖屏状态栏高度", portHBadge, portSteps,
+                (progress, user) -> {
+                    int val = KsuModuleManager.MIN_PORT_HEIGHT + progress * KsuModuleManager.STEP;
+                    if (user) {
+                        int maxPad = Math.max(0, Math.max(val, KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
+                        int curPad = Math.min(maxPad, getSelectedPortPad());
+                        save(prefs.edit().putInt("height", val).putInt("portPad", curPad));
+                    }
+                },
+                () -> syncKsuIfNeeded());
+
+        // 2. Landscape height slider
+        landHBadge = chip("", accentContainer, accent);
+        int landSteps = (KsuModuleManager.MAX_LAND_HEIGHT - KsuModuleManager.MIN_LAND_HEIGHT) / KsuModuleManager.STEP;
+        landHSlider = addCompactSlider(advPanel, "横屏状态栏高度", landHBadge, landSteps,
+                (progress, user) -> {
+                    int val = KsuModuleManager.MIN_LAND_HEIGHT + progress * KsuModuleManager.STEP;
+                    if (user) {
+                        int maxPad = Math.max(0, Math.max(val, KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
+                        int curPad = Math.min(maxPad, getSelectedLandPad());
+                        save(prefs.edit().putInt("landHeight", val).putInt("landPad", curPad));
+                    }
+                },
+                () -> syncKsuIfNeeded());
+
+        // 3. Portrait icon vertical position slider
+        portPadBadge = chip("", pillBg, ink);
+        portPadSlider = addCompactSlider(advPanel, "竖屏时间/图标上下位置（越大越靠下）", portPadBadge, 52,
+                (progress, user) -> {
+                    if (user) save(prefs.edit().putInt("portPad", progress).putInt("paddingDelta", progress - 58));
+                }, null);
+
+        // 4. Landscape icon vertical position slider
+        landPadBadge = chip("", pillBg, ink);
+        landPadSlider = addCompactSlider(advPanel, "横屏时间/图标上下位置（越大越靠下）", landPadBadge, 40,
+                (progress, user) -> {
+                    if (user) save(prefs.edit().putInt("landPad", progress));
+                }, null);
+
+        TextView advTip = text("提示：竖屏与横屏高度差建议控制在 24 px 内，可避免淘宝等缓存高度的应用在旋转后出现文字重叠。", 11.5f, muted, false);
+        advTip.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
+        tlp.topMargin = dp(8);
+        advPanel.addView(advTip, tlp);
+
+        parent.addView(advPanel, -1, -2);
+    }
+
+    private interface SliderChangeFn { void onChange(int progress, boolean user); }
+
+    private SeekBar addCompactSlider(LinearLayout parent, String label, TextView badge, int max,
+                                     SliderChangeFn onChange, Runnable onStop) {
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
+        tlp.topMargin = dp(10);
+        top.addView(text(label, 13.5f, ink, true), new LinearLayout.LayoutParams(0, -2, 1f));
+        top.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+        parent.addView(top, tlp);
+
+        SeekBar bar = makeStyledSeekBar(label, max);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean user) {
+                if (suppressEvents) return;
+                onChange.onChange(progress, user);
+                updateVisualState();
+            }
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) {
+                if (onStop != null) onStop.run();
+            }
+        });
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(36));
+        blp.topMargin = dp(2);
+        parent.addView(bar, blp);
+        return bar;
+    }
+
+    private SeekBar makeStyledSeekBar(String desc, int max) {
         SeekBar bar = new SeekBar(this);
-        bar.setMax(max - min);
-        bar.setContentDescription(name);
+        bar.setMax(max);
+        bar.setContentDescription(desc);
         bar.setPadding(dp(10), dp(8), dp(10), dp(8));
 
         GradientDrawable trackBg = new GradientDrawable();
@@ -300,34 +622,11 @@ public final class MainActivity extends Activity {
         thumb.setShape(GradientDrawable.OVAL);
         thumb.setColor(accent);
         thumb.setStroke(dp(3), cardBg);
-        thumb.setSize(dp(22), dp(22));
+        thumb.setSize(dp(20), dp(20));
         bar.setThumb(thumb);
         bar.setThumbOffset(dp(10));
         bar.setSplitTrack(false);
-
-        int current = Math.max(min, Math.min(max, prefs.getInt(key, initial)));
-        bar.setProgress(current - min);
-        badge.setText(current + " px");
-
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar slider, int progress, boolean user) {
-                int val = min + progress;
-                badge.setText(val + " px");
-                if (user) save(prefs.edit().putInt(key, val));
-                updatePaddingHint();
-            }
-            public void onStartTrackingTouch(SeekBar slider) {}
-            public void onStopTrackingTouch(SeekBar slider) {}
-        });
-
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(40));
-        blp.topMargin = dp(4);
-        wrap.addView(bar, blp);
-        parent.addView(wrap, -1, -2);
-
-        if ("height".equals(key)) heightSlider = bar;
-        else paddingSlider = bar;
-        return wrap;
+        return bar;
     }
 
     private void addRotationSegmented(LinearLayout parent) {
@@ -335,8 +634,7 @@ public final class MainActivity extends Activity {
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setPadding(dp(20), dp(14), dp(20), dp(16));
 
-        TextView title = text("系统旋转建议", 15.5f, ink, true);
-        wrap.addView(title);
+        wrap.addView(text("系统旋转建议", 15.5f, ink, true));
 
         currentRotationMode = prefs.contains("rotationMode")
                 ? prefs.getInt("rotationMode", 1)
@@ -402,18 +700,306 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void updatePaddingHint() {
-        int h = heightSlider != null ? (88 + heightSlider.getProgress()) : prefs.getInt("height", 110);
-        if (paddingHint != null && paddingSlider != null) {
-            int delta = -58 + paddingSlider.getProgress();
-            int raw = Math.max(0, 58 + delta);
-            int actual = Math.min(Math.max(0, h - 48), raw);
-            paddingHint.setText("原始顶部内边距 58 px，当前实际 " + actual + " px"
-                    + (actual < raw ? "（受高度限制已钳位）" : "（至少保留 48 px 内容区）"));
+    private int matchTierIndex(int portH, int landH, int portPad, int landPad) {
+        for (int i = 0; i < TIERS.length; i++) {
+            Tier t = TIERS[i];
+            if (t.portH == portH && t.landH == landH && t.portPad == portPad && t.landPad == landPad) {
+                return i;
+            }
         }
-        if (heightHint != null) {
-            heightHint.setVisibility(h != 110 ? View.VISIBLE : View.GONE);
+        return -1;
+    }
+
+    private int matchHeightTierIndex(int portH, int landH) {
+        for (int i = 0; i < TIERS.length; i++) {
+            if (TIERS[i].portH == portH && TIERS[i].landH == landH) return i;
         }
+        return -1;
+    }
+
+    private String tierDisplayName(int portH, int landH, int portPad, int landPad) {
+        int exact = matchTierIndex(portH, landH, portPad, landPad);
+        if (exact >= 0) return TIERS[exact].name + "档";
+        int byHeight = matchHeightTierIndex(portH, landH);
+        if (byHeight >= 0) return TIERS[byHeight].name + "（微调）";
+        return "自定义";
+    }
+
+    private void selectTier(int index) {
+        if (ksuBusy || index < 0 || index >= TIERS.length) return;
+        if (!isEditingEnabled()) return;
+        int prevPortH = getSelectedPortHeight();
+        int prevLandH = getSelectedLandHeight();
+        int prevPortPad = getSelectedPortPad();
+        int prevLandPad = getSelectedLandPad();
+        Tier t = TIERS[index];
+        save(prefs.edit()
+                .putInt("height", t.portH)
+                .putInt("landHeight", t.landH)
+                .putInt("portPad", t.portPad)
+                .putInt("landPad", t.landPad)
+                .putInt("paddingDelta", t.portPad - 58));
+        syncControlsFromState();
+        refresh();
+        if (isKsuDesired() && (t.portH != ksuConfiguredPort || t.landH != ksuConfiguredLand)) {
+            applyKsuAsync(true, t.portH, t.landH, false, prevPortH, prevLandH, prevPortPad, prevLandPad);
+        }
+    }
+
+    private void syncKsuIfNeeded() {
+        int p = getSelectedPortHeight();
+        int l = getSelectedLandHeight();
+        if (isKsuDesired() && (p != ksuConfiguredPort || l != ksuConfiguredLand)) {
+            int fbP = ksuConfiguredPort > 0 ? ksuConfiguredPort : (activePortRro > 0 ? activePortRro : TIERS[DEFAULT_TIER_INDEX].portH);
+            int fbL = ksuConfiguredLand > 0 ? ksuConfiguredLand : (getEffectiveActiveLandRro() > 0 ? getEffectiveActiveLandRro() : TIERS[DEFAULT_TIER_INDEX].landH);
+            applyKsuAsync(true, p, l, false, fbP, fbL, getSelectedPortPad(), getSelectedLandPad());
+        }
+    }
+
+    private int getSelectedPortHeight() {
+        Tier def = TIERS[DEFAULT_TIER_INDEX];
+        return KsuModuleManager.snapPortHeight(prefs.getInt("height", def.portH));
+    }
+
+    private int getSelectedLandHeight() {
+        Tier def = TIERS[DEFAULT_TIER_INDEX];
+        return KsuModuleManager.snapLandHeight(prefs.getInt("landHeight", def.landH));
+    }
+
+    private int getSelectedPortPad() {
+        Tier def = TIERS[DEFAULT_TIER_INDEX];
+        int fallback = Math.max(0, Math.min(52, getSelectedPortHeight() - 68));
+        return Math.max(0, Math.min(52, prefs.getInt("portPad", fallback)));
+    }
+
+    private int getSelectedLandPad() {
+        int fallback = Math.max(0, Math.min(40, getSelectedLandHeight() - 52));
+        return Math.max(0, Math.min(40, prefs.getInt("landPad", fallback)));
+    }
+
+    private int getEffectiveActiveLandRro() {
+        return activeLandRro > 0 ? activeLandRro : activePortRro;
+    }
+
+    private boolean isKsuDesired() {
+        return prefs.getBoolean("ksuEnabled", ksuModuleInstalled || activePortRro > 0);
+    }
+
+    private boolean isLayoutLocked() {
+        return isKsuDesired() || activePortRro > 0;
+    }
+
+    private boolean isEditingEnabled() {
+        return (isLayoutLocked() || prefs.getBoolean("experimentalLayout", false))
+                && prefs.getBoolean("enabled", true);
+    }
+
+    private boolean needsSoftRebootForKsu() {
+        if (isKsuDesired()) {
+            return activePortRro != getSelectedPortHeight()
+                    || getEffectiveActiveLandRro() != getSelectedLandHeight();
+        }
+        return activePortRro > 0 || activeLandRro > 0;
+    }
+
+    private void applyKsuAsync(boolean enable, int targetPort, int targetLand, boolean revertSwitchOnFail) {
+        applyKsuAsync(enable, targetPort, targetLand, revertSwitchOnFail,
+                getSelectedPortHeight(), getSelectedLandHeight(), getSelectedPortPad(), getSelectedLandPad());
+    }
+
+    private void applyKsuAsync(boolean enable, int targetPort, int targetLand, boolean revertSwitchOnFail,
+                               int prevPortH, int prevLandH, int prevPortPad, int prevLandPad) {
+        if (ksuBusy) return;
+        ksuBusy = true;
+        refresh();
+        new Thread(() -> {
+            KsuModuleManager.Result res = KsuModuleManager.apply(this, enable, targetPort, targetLand);
+            runOnUiThread(() -> {
+                ksuBusy = false;
+                if (res.ok) {
+                    int sp = KsuModuleManager.snapPortHeight(targetPort);
+                    int sl = KsuModuleManager.snapLandHeight(targetLand);
+                    ksuModuleInstalled = enable;
+                    ksuConfiguredPort = enable ? sp : -1;
+                    ksuConfiguredLand = enable ? sl : -1;
+                    SharedPreferences.Editor ed = prefs.edit()
+                            .putBoolean("ksuEnabled", enable)
+                            .putInt("height", sp)
+                            .putInt("landHeight", sl);
+                    if (enable) {
+                        ed.putBoolean("experimentalLayout", true);
+                        if (!prefs.contains("portPad")) {
+                            int pp = getSelectedPortPad();
+                            ed.putInt("portPad", pp).putInt("paddingDelta", pp - 58);
+                        }
+                        if (!prefs.contains("landPad")) {
+                            ed.putInt("landPad", getSelectedLandPad());
+                        }
+                    }
+                    save(ed);
+                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                } else {
+                    if (revertSwitchOnFail && ksuSwitch != null) {
+                        suppressEvents = true;
+                        ksuSwitch.setChecked(!enable);
+                        suppressEvents = false;
+                    } else if (!revertSwitchOnFail) {
+                        prefs.edit()
+                                .putInt("height", KsuModuleManager.snapPortHeight(prevPortH))
+                                .putInt("landHeight", KsuModuleManager.snapLandHeight(prevLandH))
+                                .putInt("portPad", prevPortPad)
+                                .putInt("landPad", prevLandPad)
+                                .putInt("paddingDelta", prevPortPad - 58)
+                                .apply();
+                        syncControlsFromState();
+                    }
+                    refresh();
+                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                }
+            });
+        }).start();
+    }
+
+    private void probeKsuStateAsync() {
+        new Thread(() -> {
+            KsuModuleManager.State st = KsuModuleManager.queryState();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                activePortRro = KsuModuleManager.getActivePortRroHeight(this);
+                activeLandRro = KsuModuleManager.getActiveLandRroHeight(this);
+                if (st.rootGranted) {
+                    ksuModuleInstalled = st.installed;
+                    ksuConfiguredPort = st.configuredPort;
+                    ksuConfiguredLand = st.configuredLand > 0 ? st.configuredLand : st.configuredPort;
+                    boolean effectiveKsu = st.installed;
+                    if (!prefs.contains("ksuEnabled") || prefs.getBoolean("ksuEnabled", false) != effectiveKsu) {
+                        SharedPreferences.Editor ed = prefs.edit().putBoolean("ksuEnabled", effectiveKsu);
+                        if (effectiveKsu) {
+                            ed.putBoolean("experimentalLayout", true);
+                            Tier def = TIERS[DEFAULT_TIER_INDEX];
+                            int syncP = st.configuredPort > 0
+                                    ? KsuModuleManager.snapPortHeight(st.configuredPort)
+                                    : (activePortRro > 0 ? KsuModuleManager.snapPortHeight(activePortRro) : def.portH);
+                            int syncL = st.configuredLand > 0
+                                    ? KsuModuleManager.snapLandHeight(st.configuredLand)
+                                    : (activeLandRro > 0 ? KsuModuleManager.snapLandHeight(activeLandRro) : def.landH);
+                            ed.putInt("height", syncP).putInt("landHeight", syncL);
+                        }
+                        ed.apply();
+                    }
+                }
+                syncControlsFromState();
+                refresh();
+            });
+        }).start();
+    }
+
+    private void syncControlsFromState() {
+        suppressEvents = true;
+        if (ksuSwitch != null) ksuSwitch.setChecked(isKsuDesired());
+        if (layoutSwitch != null) layoutSwitch.setChecked(isLayoutLocked() || prefs.getBoolean("experimentalLayout", false));
+        int p = getSelectedPortHeight();
+        int l = getSelectedLandHeight();
+        int pp = getSelectedPortPad();
+        int lp = getSelectedLandPad();
+        if (portHSlider != null) portHSlider.setProgress((p - KsuModuleManager.MIN_PORT_HEIGHT) / KsuModuleManager.STEP);
+        if (landHSlider != null) landHSlider.setProgress((l - KsuModuleManager.MIN_LAND_HEIGHT) / KsuModuleManager.STEP);
+        if (portPadSlider != null) portPadSlider.setProgress(pp);
+        if (landPadSlider != null) landPadSlider.setProgress(lp);
+        suppressEvents = false;
+    }
+
+    private void updateAdvancedVisibility() {
+        if (advPanel != null) advPanel.setVisibility(advExpanded ? View.VISIBLE : View.GONE);
+        if (advChevron != null) advChevron.setText(advExpanded ? "收起 ▴" : "展开 ▾");
+    }
+
+    private void updateVisualState() {
+        int portH = getSelectedPortHeight();
+        int landH = getSelectedLandHeight();
+        int portPad = getSelectedPortPad();
+        int landPad = getSelectedLandPad();
+        int matchedTier = matchTierIndex(portH, landH, portPad, landPad);
+        boolean editing = isEditingEnabled();
+        boolean ksuOn = isKsuDesired();
+
+        for (int i = 0; i < TIERS.length; i++) {
+            boolean selected = (i == matchedTier);
+            LinearLayout tile = tierCards[i];
+            if (tile == null) continue;
+            tile.setEnabled(editing && !ksuBusy);
+            if (selected) {
+                tile.setBackground(new RippleDrawable(
+                        ColorStateList.valueOf(rippleColor),
+                        roundRect(accentContainer, 18, accent, 1.5f),
+                        roundRect(0xffffffff, 18, 0, 0)));
+                tierTitles[i].setTextColor(accent);
+                tierMetrics[i].setTextColor(accent);
+                tierDescs[i].setTextColor(ink);
+            } else {
+                tile.setBackground(new RippleDrawable(
+                        ColorStateList.valueOf(rippleColor),
+                        roundRect(pillBg, 18, cardStroke, 1f),
+                        roundRect(0xffffffff, 18, 0, 0)));
+                tierTitles[i].setTextColor(ink);
+                tierMetrics[i].setTextColor(secondary);
+                tierDescs[i].setTextColor(muted);
+            }
+            if (tierTags[i] != null && TIERS[i].tag != null) {
+                tierTags[i].setBackground(roundRect(selected ? accent : cardBg, 999, 0, 0));
+                tierTags[i].setTextColor(selected ? onAccent : accent);
+            }
+        }
+
+        if (tierSummaryHint != null) {
+            if (ksuOn) {
+                String name = tierDisplayName(portH, landH, portPad, landPad);
+                boolean pending = activePortRro != portH || getEffectiveActiveLandRro() != landH;
+                boolean needFrameworkScope = !pending && activePortRro > 0 && activePortRro < 140
+                        && lastPortraitCutoutTop > activePortRro;
+                if (needFrameworkScope) {
+                    tierSummaryHint.setTextColor(amberAccent);
+                    tierSummaryHint.setText("提示：检测到竖屏挖孔避让仍为 " + lastPortraitCutoutTop
+                            + " px，请在 LSPosed 勾选「系统框架」并软重启，避免酷安等应用竖屏顶栏压字。");
+                } else {
+                    tierSummaryHint.setTextColor(pending ? amberAccent : secondary);
+                    tierSummaryHint.setText("当前选择：" + name + "（竖 " + portH + " / 横 " + landH
+                            + " px，顶距 " + portPad + " / " + landPad + " px）· 外屏 126 px 不受影响"
+                            + (pending ? " · 待软重启生效" : ""));
+                }
+            } else {
+                tierSummaryHint.setTextColor(muted);
+                tierSummaryHint.setText("未开启上方 KernelSU 模块时，档位仅作用于系统界面，无法改动绝大多数应用顶部状态栏区域的实际占用空间。");
+            }
+        }
+
+        if (advCustomBadge != null) {
+            advCustomBadge.setVisibility(matchedTier < 0 ? View.VISIBLE : View.GONE);
+        }
+        if (portHBadge != null) portHBadge.setText(portH + " px");
+        if (landHBadge != null) landHBadge.setText(landH + " px");
+        if (portPadBadge != null) {
+            int maxP = Math.max(0, Math.max(portH, KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
+            int effP = Math.min(maxP, portPad);
+            portPadBadge.setText(effP + " px");
+        }
+        if (landPadBadge != null) {
+            int maxL = Math.max(0, Math.max(landH, KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
+            int effL = Math.min(maxL, landPad);
+            landPadBadge.setText(effL + " px");
+        }
+
+        float alpha = editing ? 1f : 0.42f;
+        if (tierSection != null) tierSection.setAlpha(alpha);
+        if (advToggleRow != null) {
+            advToggleRow.setEnabled(editing);
+            advToggleRow.setAlpha(alpha);
+        }
+        if (advPanel != null) advPanel.setAlpha(alpha);
+        if (portHSlider != null) portHSlider.setEnabled(editing && !ksuBusy);
+        if (landHSlider != null) landHSlider.setEnabled(editing && !ksuBusy);
+        if (portPadSlider != null) portPadSlider.setEnabled(editing);
+        if (landPadSlider != null) landPadSlider.setEnabled(editing);
     }
 
     private void save(SharedPreferences.Editor edit) {
@@ -424,41 +1010,121 @@ public final class MainActivity extends Activity {
     private void refresh() {
         long loaded = prefs.getLong("loaded", 0);
         boolean enabled = prefs.getBoolean("enabled", true);
-        boolean pending = prefs.getInt("version", -1) != prefs.getInt("revision", 0);
+        boolean pendingSysUi = prefs.getInt("version", -1) != prefs.getInt("revision", 0);
+        boolean pendingSoftReboot = needsSoftRebootForKsu();
+        boolean ksuOn = isKsuDesired();
+        boolean locked = isLayoutLocked();
 
-        if (!enabled) {
+        int targetPort = getSelectedPortHeight();
+        int targetLand = getSelectedLandHeight();
+        int targetPortPad = getSelectedPortPad();
+        int targetLandPad = getSelectedLandPad();
+        int effActiveLand = getEffectiveActiveLandRro();
+        String selectedLabel = tierDisplayName(targetPort, targetLand, targetPortPad, targetLandPad);
+
+        if (chipRro != null) {
+            if (activePortRro > 0) {
+                chipRro.setText("全局 竖" + activePortRro + "/横" + effActiveLand);
+                chipRro.setTextColor(accent);
+            } else {
+                chipRro.setText("全局原厂 140 px");
+                chipRro.setTextColor(secondary);
+            }
+        }
+
+        if (ksuBusy) {
+            hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
+            heroTitle.setTextColor(amberAccent);
+            heroTitle.setText("正在同步 KernelSU 模块…");
+            heroSub.setText("正在写入竖屏 / 横屏双静态 RRO 与模块配置，请稍候");
+            heroActionBtn.setVisibility(View.GONE);
+        } else if (!enabled) {
             hero.setBackground(roundRect(cardBg, 24, cardStroke, 1));
             heroTitle.setTextColor(ink);
             heroTitle.setText("已暂停");
-            heroSub.setText("模块总开关已关闭，点击右上角重启系统界面后生效");
+            heroSub.setText("模块总开关已关闭，点击重启系统界面后生效");
+            heroActionBtn.setVisibility(View.VISIBLE);
+            heroActionBtn.setText("重启系统界面生效");
+            heroActionBtn.setBackground(roundRect(pillBg, 999, 0, 0));
+            heroActionBtn.setTextColor(ink);
+            heroActionBtn.setOnClickListener(v -> confirmRestart(false));
+        } else if (pendingSoftReboot) {
+            hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
+            heroTitle.setTextColor(amberAccent);
+            heroTitle.setText("待软重启 · 已切换至" + selectedLabel);
+            String curText = activePortRro > 0 ? ("竖" + activePortRro + "/横" + effActiveLand + " px") : "原厂 140 px";
+            String tgtText = ksuOn ? ("竖" + targetPort + "/横" + targetLand + " px") : "原厂 140 px";
+            heroSub.setText("当前系统生效 " + curText + " → 目标 " + tgtText + "，软重启后全局同步对齐");
+            heroActionBtn.setVisibility(View.VISIBLE);
+            heroActionBtn.setText("立即软重启生效");
+            heroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
+            heroActionBtn.setTextColor(dark ? 0xff1c1200 : 0xffffffff);
+            heroActionBtn.setOnClickListener(v -> confirmRestart(true));
         } else if (loaded == 0) {
             hero.setBackground(roundRect(cardBg, 24, cardStroke, 1));
             heroTitle.setTextColor(ink);
             heroTitle.setText("等待系统界面读取");
-            heroSub.setText("请在 LSPosed 勾选「系统界面」，再点击右上角重启系统界面");
-        } else if (pending) {
+            heroSub.setText("请在 LSPosed 勾选「系统界面」，再点击重启系统界面");
+            heroActionBtn.setVisibility(View.VISIBLE);
+            heroActionBtn.setText("重启系统界面");
+            heroActionBtn.setBackground(roundRect(accent, 999, 0, 0));
+            heroActionBtn.setTextColor(onAccent);
+            heroActionBtn.setOnClickListener(v -> confirmRestart(false));
+        } else if (pendingSysUi) {
             hero.setBackground(roundRect(amberContainer, 24, amberStroke, 1));
             heroTitle.setTextColor(amberAccent);
-            heroTitle.setText("待应用 · 配置已修改");
+            heroTitle.setText("待应用 · 顶距或导航设置已修改");
             heroSub.setText("上次读取 " + new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(new Date(loaded))
-                    + "，请点击右上角重启系统界面");
+                    + "，请重启系统界面（避免短时间反复连点触发安全模式）");
+            heroActionBtn.setVisibility(View.VISIBLE);
+            heroActionBtn.setText("重启系统界面生效");
+            heroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
+            heroActionBtn.setTextColor(dark ? 0xff1c1200 : 0xffffffff);
+            heroActionBtn.setOnClickListener(v -> confirmRestart(false));
         } else {
             hero.setBackground(roundRect(accentContainer, 24, accentStroke, 1));
             heroTitle.setTextColor(accent);
-            heroTitle.setText("已生效 · 配置已同步");
+            if (activePortRro > 0) {
+                heroTitle.setText("已生效 · " + selectedLabel + "（竖 " + activePortRro + " / 横 " + effActiveLand + " px）");
+            } else {
+                heroTitle.setText("已生效 · 配置已同步");
+            }
             heroSub.setText("系统界面上次读取 "
                     + new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(new Date(loaded)));
+            heroActionBtn.setVisibility(View.GONE);
         }
 
-        boolean editing = prefs.getBoolean("experimentalLayout", false) && enabled;
-        float alpha = editing ? 1f : 0.42f;
-        if (heightSlider != null) heightSlider.setEnabled(editing);
-        if (paddingSlider != null) paddingSlider.setEnabled(editing);
-        if (heightRow != null) heightRow.setAlpha(alpha);
-        if (paddingRow != null) paddingRow.setAlpha(alpha);
-        if (heightHint != null) heightHint.setAlpha(alpha);
-        if (paddingHint != null) paddingHint.setAlpha(alpha);
-        updatePaddingHint();
+        if (ksuSwitch != null) ksuSwitch.setEnabled(!ksuBusy);
+        if (ksuDesc != null) {
+            if (ksuBusy) {
+                ksuDesc.setText("正在通过 Root 部署并同步 KernelSU 双静态 RRO 模块…");
+            } else if (ksuOn) {
+                ksuDesc.setText("已托管 KernelSU 双静态 RRO（仅覆盖内屏 sw550dp，不动外屏 126 px 与挖孔），已自动锁定下方布局开关。");
+            } else {
+                ksuDesc.setText("未开启此模块时，仅能调整系统状态栏显示与顶距，无法改动绝大多数应用顶部状态栏区域的实际占用空间（仍保留原厂 140 px）。");
+            }
+        }
+
+        if (layoutSwitch != null && layoutRow != null && layoutLockBadge != null && layoutDesc != null) {
+            suppressEvents = true;
+            if (locked) {
+                layoutSwitch.setChecked(true);
+                layoutSwitch.setEnabled(false);
+                layoutSwitch.setAlpha(0.55f);
+                layoutRow.setClickable(false);
+                layoutLockBadge.setVisibility(View.VISIBLE);
+                layoutDesc.setText("静态 RRO 生效期间必须保持开启，用于同步竖/横屏 Insets、控制图标顶距并对齐超级岛。");
+            } else {
+                layoutSwitch.setEnabled(enabled);
+                layoutSwitch.setAlpha(enabled ? 1f : 0.45f);
+                layoutRow.setClickable(enabled);
+                layoutLockBadge.setVisibility(View.GONE);
+                layoutDesc.setText("未开启上方 KernelSU 模块时仅对系统界面生效，无法改变应用顶部状态栏区域的实际占用空间。");
+            }
+            suppressEvents = false;
+        }
+
+        updateVisualState();
     }
 
     private LinearLayout makePopupItem(String title, String subtitle, int titleColor, int subtitleColor, Runnable onClick) {
@@ -483,7 +1149,7 @@ public final class MainActivity extends Activity {
             powerPopup.dismiss();
             return;
         }
-        int menuWidth = dp(224);
+        int menuWidth = dp(228);
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setBackground(roundRect(popupBg, 22, popupStroke, 1));
@@ -492,7 +1158,7 @@ public final class MainActivity extends Activity {
         menu.setElevation(dp(18));
         menu.setPadding(0, dp(8), 0, dp(8));
 
-        menu.addView(makePopupItem("重启系统界面", "推荐 · 约 2 秒生效", ink, accent, () -> {
+        menu.addView(makePopupItem("重启系统界面", "顶距 / 旋转建议 · 约 2 秒生效", ink, accent, () -> {
             if (powerPopup != null) powerPopup.dismiss();
             confirmRestart(false);
         }), -1, -2);
@@ -504,7 +1170,7 @@ public final class MainActivity extends Activity {
         slp.rightMargin = dp(18);
         menu.addView(sep, slp);
 
-        menu.addView(makePopupItem("软重启 Android", "慎用 · 关闭全部应用", dangerInk, secondary, () -> {
+        menu.addView(makePopupItem("软重启 Android", "切换高度档位后全局生效", dangerInk, secondary, () -> {
             if (powerPopup != null) powerPopup.dismiss();
             confirmRestart(true);
         }), -1, -2);
@@ -522,23 +1188,16 @@ public final class MainActivity extends Activity {
         menu.setScaleX(0.92f);
         menu.setScaleY(0.92f);
         menu.setAlpha(0f);
-        menu.animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .alpha(1f)
-                .setDuration(150)
-                .setInterpolator(new DecelerateInterpolator())
-                .start();
+        menu.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(150).setInterpolator(new DecelerateInterpolator()).start();
     }
 
     private void confirmRestart(boolean framework) {
-        if (confirmDialog != null && confirmDialog.isShowing()) {
-            confirmDialog.dismiss();
-        }
+        if (confirmDialog != null && confirmDialog.isShowing()) confirmDialog.dismiss();
         String title = framework ? "软重启 Android" : "重启系统界面";
         String msg = framework
-                ? "将通过 Root 重启 Android 运行环境，所有应用会关闭且 HyperOS 偶发卡动画，请先保存工作。"
-                : "将通过 Root 重新加载系统界面，状态栏和导航栏会短暂消失约 2 秒。";
+                ? "将通过 Root 重启 Android 运行环境（zygote），使全局状态栏高度档位与系统界面同步生效。运行中的应用将被关闭，请先保存工作。"
+                : "将通过 Root 重新加载系统界面，状态栏和导航栏会短暂消失约 2 秒。请勿在短时间内连续多次点击，以免触发 LSPosed 安全模式。";
 
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -549,7 +1208,6 @@ public final class MainActivity extends Activity {
         box.setPadding(dp(24), dp(22), dp(24), dp(20));
 
         box.addView(text(title, 18f, framework ? dangerInk : ink, true));
-
         TextView body = text(msg, 14f, secondary, false);
         body.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
@@ -641,21 +1299,37 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        activePortRro = KsuModuleManager.getActivePortRroHeight(this);
+        activeLandRro = KsuModuleManager.getActiveLandRroHeight(this);
+        refresh();
+        probeKsuStateAsync();
+    }
+
     @Override protected void onDestroy() {
         if (powerPopup != null && powerPopup.isShowing()) powerPopup.dismiss();
         if (confirmDialog != null && confirmDialog.isShowing()) confirmDialog.dismiss();
         super.onDestroy();
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        refresh();
-    }
-
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         initPalette();
         prefs = ConfigProvider.settings(this);
+        activePortRro = KsuModuleManager.getActivePortRroHeight(this);
+        activeLandRro = KsuModuleManager.getActiveLandRroHeight(this);
+        if (activePortRro > 0 && !prefs.contains("ksuEnabled")) {
+            Tier def = TIERS[DEFAULT_TIER_INDEX];
+            int initPort = KsuModuleManager.snapPortHeight(activePortRro);
+            int initLand = activeLandRro > 0 ? KsuModuleManager.snapLandHeight(activeLandRro) : def.landH;
+            prefs.edit()
+                    .putBoolean("ksuEnabled", true)
+                    .putBoolean("experimentalLayout", true)
+                    .putInt("height", initPort)
+                    .putInt("landHeight", initLand)
+                    .apply();
+        }
 
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
@@ -670,7 +1344,7 @@ public final class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(page, -1, -2);
 
-        // Top Header Bar (KernelSU-inspired)
+        // Top Header Bar
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -683,7 +1357,7 @@ public final class MainActivity extends Activity {
         appName.setLetterSpacing(-0.02f);
         titleWrap.addView(appName);
 
-        TextView verBadge = chip("v0.9", accentContainer, accent);
+        TextView verBadge = chip("v1.0", accentContainer, accent);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-2, -2);
         vlp.leftMargin = dp(10);
         titleWrap.addView(verBadge, vlp);
@@ -715,58 +1389,68 @@ public final class MainActivity extends Activity {
 
         heroTitle = text("", 16.5f, accent, true);
         heroSub = text("", 12.5f, secondary, false);
+        heroSub.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams hslp = new LinearLayout.LayoutParams(-1, -2);
         hslp.topMargin = dp(4);
         hero.addView(heroTitle);
         hero.addView(heroSub, hslp);
 
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        chips.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
-        clp.topMargin = dp(12);
+        HorizontalScrollView chipsScroll = new HorizontalScrollView(this);
+        chipsScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipsRow1 = new LinearLayout(this);
+        chipsRow1.setOrientation(LinearLayout.HORIZONTAL);
+        chipsRow1.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams clp1 = new LinearLayout.LayoutParams(-1, -2);
+        clp1.topMargin = dp(12);
         chipTop = chip("状态栏 -- px", cardBg, ink);
         chipBottom = chip("底占位 -- px", cardBg, ink);
+        chipRro = chip("全局 --", cardBg, accent);
         chipScreen = chip("检测中", cardBg, accent);
-        LinearLayout.LayoutParams cgap = new LinearLayout.LayoutParams(-2, -2);
-        cgap.leftMargin = dp(8);
-        chips.addView(chipTop, new LinearLayout.LayoutParams(-2, -2));
-        chips.addView(chipBottom, cgap);
-        LinearLayout.LayoutParams cgap2 = new LinearLayout.LayoutParams(-2, -2);
-        cgap2.leftMargin = dp(8);
-        chips.addView(chipScreen, cgap2);
-        hero.addView(chips, clp);
 
-        // Card 1: Core & Gesture Navigation
-        LinearLayout navCard = card("核心与手势导航");
-        addToggleRow(navCard, "启用 FoldNav", "模块总开关，修改后点右上角重启系统界面", "enabled", true);
-        navCard.addView(makeDivider());
-        addToggleRow(navCard, "隐藏手势横条", "保留手势操作，隐藏底部小白条", "hide", true);
-        navCard.addView(makeDivider());
-        addToggleRow(navCard, "移除底部导航栏占位", "消除底部空白，保留手势触发区", "clear", true);
+        chipsRow1.addView(chipTop, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
+        gap.leftMargin = dp(6);
+        chipsRow1.addView(chipBottom, gap);
+        LinearLayout.LayoutParams gap2 = new LinearLayout.LayoutParams(-2, -2);
+        gap2.leftMargin = dp(6);
+        chipsRow1.addView(chipRro, gap2);
+        LinearLayout.LayoutParams gap3 = new LinearLayout.LayoutParams(-2, -2);
+        gap3.leftMargin = dp(6);
+        chipsRow1.addView(chipScreen, gap3);
+        chipsScroll.addView(chipsRow1, new LinearLayout.LayoutParams(-2, -2));
+        hero.addView(chipsScroll, clp1);
+
+        heroActionBtn = text("", 13.5f, onAccent, true);
+        heroActionBtn.setGravity(Gravity.CENTER);
+        heroActionBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
+        heroActionBtn.setClickable(true);
+        heroActionBtn.setFocusable(true);
+        heroActionBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+        alp.topMargin = dp(12);
+        hero.addView(heroActionBtn, alp);
+
+        // Card 1: Rotation Suggestion & Gesture Navigation (Top)
+        LinearLayout navCard = card("旋转建议与手势导航");
+        addToggleRow(navCard, "启用 FoldNav", "模块总开关，修改后重启系统界面生效", "enabled", true);
         navCard.addView(makeDivider());
         addRotationSegmented(navCard);
+        navCard.addView(makeDivider());
+        addToggleRow(navCard, "隐藏手势横条", "保留旋转建议必需：请保持系统自带「隐藏手势提示线」关闭", "hide", true);
+        navCard.addView(makeDivider());
+        addToggleRow(navCard, "移除底部导航栏占位", "消除底部空白，保留手势触发区与旋转建议链路", "clear", true);
 
-        // Card 2: Inner Screen Status Bar Layout
-        LinearLayout topCard = card("内屏状态栏布局");
-        addToggleRow(topCard, "调整内屏四向布局", "正反横竖屏共用参数，外屏保持原厂不变", "experimentalLayout", false);
+        // Card 2: Inner Screen Status Bar Tiers & Global Height (Below)
+        LinearLayout topCard = card("内屏状态栏收窄");
+        addKsuModuleRow(topCard);
         topCard.addView(makeDivider());
-        heightRow = addSliderRow(topCard, "状态栏高度", "height", 88, 140, 110);
-        heightHint = text("提示：KSU 模块已固定全局内屏为 110 px，建议保持 110 px 以避免应用顶栏高度不一致", 12f, amberAccent, false);
-        LinearLayout.LayoutParams hhlp = new LinearLayout.LayoutParams(-1, -2);
-        hhlp.setMargins(dp(20), 0, dp(20), dp(10));
-        heightHint.setVisibility(View.GONE);
-        topCard.addView(heightHint, hhlp);
+        addInterlockedLayoutRow(topCard);
         topCard.addView(makeDivider());
-        paddingRow = addSliderRow(topCard, "顶部内边距偏移", "paddingDelta", -58, 0, -30);
+        addTierSelectorSection(topCard);
+        topCard.addView(makeDivider());
+        addAdvancedDrawer(topCard);
 
-        paddingHint = text("", 12f, muted, false);
-        LinearLayout.LayoutParams phlp = new LinearLayout.LayoutParams(-1, -2);
-        phlp.setMargins(dp(20), dp(2), dp(20), dp(10));
-        topCard.addView(paddingHint, phlp);
-
-        // Footer note
-        TextView footer = text("仅勾选「系统界面」即可 · 全局内屏 110 px 由 KernelSU 模块提供", 12, muted, false);
+        TextView footer = text("LSPosed 勾选「系统界面」与「系统框架」· 全局双 RRO 已内置由本应用统一管理", 12, muted, false);
         footer.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-1, -2);
         flp.topMargin = dp(18);
@@ -781,6 +1465,7 @@ public final class MainActivity extends Activity {
 
             int statusTop = insets.getInsets(WindowInsets.Type.statusBars()).top;
             int navBottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+            int cutoutTop = insets.getInsets(WindowInsets.Type.displayCutout()).top;
             Display d = getDisplay();
             Display.Mode m = d != null ? d.getMode() : null;
             boolean isInner;
@@ -792,7 +1477,12 @@ public final class MainActivity extends Activity {
             }
             chipTop.setText("状态栏 " + statusTop + " px");
             chipBottom.setText("底占位 " + navBottom + " px");
-            chipScreen.setText(isInner ? "内屏" : "外屏");
+            boolean isLand = dm.widthPixels > dm.heightPixels;
+            if (isInner && !isLand && cutoutTop > 0 && lastPortraitCutoutTop != cutoutTop) {
+                lastPortraitCutoutTop = cutoutTop;
+                updateVisualState();
+            }
+            chipScreen.setText(isInner ? (isLand ? "内屏 横屏" : "内屏 竖屏") : "外屏");
             return insets;
         });
 
@@ -805,6 +1495,7 @@ public final class MainActivity extends Activity {
                 controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
             }
         });
+        syncControlsFromState();
         refresh();
     }
 }

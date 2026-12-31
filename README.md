@@ -1,9 +1,6 @@
 # FoldNav
 
-面向 **Xiaomi 18 Fold（`lhasa` / HyperOS 4 / Android API 35+）** 展开内屏的界面优化工具，由两个独立组件组成：
-
-- **FoldNav（LSPosed 模块，v0.9）**：仅勾选「系统界面」（`com.android.systemui`），核心提供**仅内屏旋转建议（含配套无损隐藏小白条与去底部留白）**及内屏状态栏布局对齐。
-- **FoldNav-InnerBar110（KernelSU 模块，v1.0，可选）**：将内屏全局状态栏高度从 `140 px` 收窄至 `110 px`，无需逐个勾选普通应用。
+面向 **Xiaomi 18 Fold（`lhasa` / HyperOS 4 / Android API 35+）** 展开内屏的界面优化模块，现已将 **LSPosed 模块**与**内屏全局状态栏高度 KernelSU 静态 RRO（内置竖/横屏双预设）**整合为单一应用（**v1.0**），无需单独下载刷入额外 ZIP 包。
 
 ## 主要功能
 
@@ -11,53 +8,60 @@ FoldNav 聚焦解决小米 18 Fold 展开内屏的两项核心痛点：
 
 ### 1. 仅内屏旋转建议（兼顾无损隐藏小白条）
 - **仅内屏启用 + 合盖瞬时收起**：支持「仅内屏（默认）/ 关闭 / 全部」三档切换，合盖瞬间同步销毁悬浮旋转按钮，消除切外屏卡顿。
-- **配套隐藏小白条与去底部留白**：HyperOS 开启系统自带的「隐藏手势提示线」会导致系统旋转建议一并失效；因此 FoldNav 提供无损替代开关——系统侧保持小白条开启以保住旋转建议，由 FoldNav 视觉隐藏小白条并清零底部占位，不影响手势触发。
+- **配套隐藏小白条与去底部留白**：HyperOS 开启系统自带的「隐藏手势提示线」会导致系统旋转建议一并失效；因此 FoldNav 提供无损替代开关——系统侧保持小白条开启以保住旋转建议，由 FoldNav 视觉隐藏小白条并清零底部占位（收回 `66 px`），不影响手势触发。
 
-### 2. 全局内屏状态栏收窄至 `110 px`
-- **全局收回顶部 `30 px` 空间**：配套 KernelSU 静态 RRO 模块将内屏状态栏高度从 `140 px` 降至 `110 px`，普通应用无需逐个勾选作用域即可生效。
-- **保持外屏与挖孔原样**：外屏（`126 px`）与硬件挖孔不做改动，FoldNav 同步调整系统界面顶部内边距并自动对齐超级岛收起动画。
+### 2. 全局内屏状态栏收窄（竖/横屏独立联动档位）
+- **内置 KernelSU 双静态 RRO 管理**：应用内一键开启/切换/卸载全局内屏状态栏高度模块（覆盖内屏 `sw550dp`，外屏 `126 px` 保持原厂不变），普通应用无需逐个勾选作用域即可全局生效。
+- **4 档横竖屏联动预设**：主界面提供 **舒适（`110 / 92 px`）**、**紧凑 · 推荐（`96 / 76 px`）**、**超紧凑（`88 / 66 px`）**、**极致（`80 / 56 px`）** 四档一键切换，自动同步下沉文字位置留足顶部呼吸感，并默认折叠「高级微调」抽屉供进阶自定义（竖屏 `72–136 px`、横屏 `48–136 px`）。
+- **竖屏挖孔安全区同步 + 超级岛对齐**：勾选「系统框架」后，仅在内屏竖屏（`ROTATION_0`）下将 `DisplayCutout.safeInsetTop` 同步对齐到竖屏档位，解决酷安等遵循 `displayCutout` 的应用竖屏顶栏压字问题（保留竖屏挖孔宽度 `164 px`、横屏右侧 `140 px` 避让与外屏 `126 px` 原样不动）；同时自动居中对齐超级岛悬浮胶囊。
+- **防配置分裂互锁**：开启全局 RRO 模块后自动锁定「调整内屏四向布局」，运行时自动按生效 RRO 高度对齐，避免系统界面与应用高度错位。
 
-> 附带原生深浅色自适应设置界面，右上角悬浮菜单支持约 2 秒重启系统界面，并实时显示配置同步状态与屏幕参数。
+> 附带原生深浅色自适应设置界面，右上角悬浮菜单支持「重启系统界面（约 2 秒）」与「软重启 Android（切换高度档位时使用）」，并实时显示状态栏高度、底占位、全局 RRO 与内外屏方向。
 
-## 界面预览
+## 效果与界面预览
 
-| 主界面（深色自适应） | 右上角浮动重启菜单 |
+### 原厂默认 vs FoldNav 紧凑档（横屏 UI 占位实机对比）
+
+![原厂默认 vs FoldNav 紧凑档对比](docs/screenshots/compare.png)
+
+### 应用界面（v1.0）
+
+| 主界面与旋转建议 | 内屏状态栏收窄与 4 档联动卡片 |
 | :---: | :---: |
-| ![FoldNav 主界面](docs/screenshots/main.png) | ![FoldNav 浮动菜单](docs/screenshots/popup.png) |
+| ![FoldNav 主界面](docs/screenshots/main.png) | ![FoldNav 联动档位](docs/screenshots/tiers.png) |
 
 ## 安装与使用
 
 ### 1. 前置设置（保留旋转建议的关键）
 进入 **系统设置 → 桌面 → 系统导航方式 → 全面屏手势**，**关闭系统自带的「隐藏手势提示线」**（保持系统侧小白条开启，否则系统不会触发旋转建议；视觉隐藏与去底部留白交由 FoldNav 处理）。
 
-### 2. 安装 FoldNav LSPosed 模块
-1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-v0.9.apk` 并安装。
-2. 在 **LSPosed** 中启用 `FoldNav`，作用域**仅勾选「系统界面」（`com.android.systemui`）**。
-3. 打开 FoldNav，按需开启「隐藏手势横条」「移除底部导航栏占位」，旋转建议保持默认「仅内屏」，点击右上角电源键 → **重启系统界面**（约 2 秒生效）。
+### 2. 安装与启用 FoldNav v1.0
+1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-v1.0.apk` 并安装。
+2. 在 **LSPosed** 中启用 `FoldNav`，作用域勾选：
+   - **「系统界面」（`com.android.systemui`）**（必需）
+   - **「系统框架」（`android`）**（推荐：用于同步内屏竖屏挖孔安全区，避免酷安等应用竖屏顶栏压字）
+3. 打开 FoldNav：
+   - **仅需旋转建议与去底栏**：保持「启用 FoldNav」「隐藏手势横条」「移除底部导航栏占位」开启，旋转建议选「仅内屏」，点击右上角电源键 → **重启系统界面**（约 2 秒生效）。
+   - **开启全局内屏状态栏收窄**：打开「全局状态栏高度模块（KernelSU RRO）」（需授予 Root 权限），在四张档位卡中任选一档（推荐 **紧凑：`竖 96 / 横 76 px`**），点击顶部 **「立即软重启生效」**（约 12 秒）。
 
-### 3. 安装全局内屏 `110 px` 模块（可选）
-1. 从 [Releases](https://github.com/Lcmagi/FoldNav/releases) 下载 `FoldNav-InnerBar110-KSU-v1.0.zip`。
-2. 在 **KernelSU** 管理器中刷入，下次带 Root 启动时自动生效；可在模块页点击 **操作（Action）** 查看挂载与生效高度。
-3. 在 FoldNav 中开启「调整内屏四向布局」，并保持状态栏高度为 `110 px` 以与模块对齐（偏离 `110 px` 时界面会给出提醒）。
-
-### 4. 卸载与回退
-- **FoldNav**：在 LSPosed 停用或直接卸载 App，重启系统界面即可恢复。
-- **InnerBar110 模块**：在 KernelSU 中卸载（自动清理 `@idmap` 缓存），重启后恢复原厂 `140 px`。
+### 3. 卸载与回退
+- 在 FoldNav 中关闭「全局状态栏高度模块（KernelSU RRO）」即可自动卸载 KernelSU 模块并清理 `@idmap` 缓存；随后在 LSPosed 停用或卸载 FoldNav，重启即完全恢复原厂。
+- **临时 Root 用户**：直接硬重启回到无 Root 状态即可 100% 恢复原厂，无任何残留。
 
 ## 适配与安全提醒
 
 > [!WARNING]
-> **切勿修改硬件挖孔字符串（`config_mainBuiltInDisplayCutout` / `config_secondaryBuiltInDisplayCutout`）！**
-> 实测修改外屏挖孔下沿值在 HyperOS 软重启后会导致 `mSystemBooted=false`、卡开机动画且无法触控。本项目 RRO 已严格避开所有挖孔参数。
+> **切勿通过 RRO 修改硬件挖孔字符串（`config_mainBuiltInDisplayCutout` / `config_secondaryBuiltInDisplayCutout`）！**
+> 实测修改外屏挖孔下沿值在 HyperOS 软重启后会导致 `mSystemBooted=false`、卡开机动画且无法触控。FoldNav 的静态 RRO 严格只覆盖 `status_bar_height_*`，竖屏挖孔安全区同步仅在内存中轻量调整 `DisplayCutout.safeInsetTop`，不触碰硬件挖孔定义与外屏参数。
 
 - **机型适配范围**：当前配置针对 Xiaomi 18 Fold（内屏物理分辨率 `1672×2364`、`sw550dp` / HyperOS 4 / API 35+）。其他折叠屏机型使用前需自行核对分辨率、`sw` 阈值及状态栏高度资源。
-- **临时 Root 友好**：不写入 `/system`、`/product` 或 `/vendor` 实体分区。硬重启恢复无 Root 状态后 KernelSU 不会加载模块，系统自动完整还原。
-- **日常无需软重启**：HyperOS 上 `setprop ctl.restart zygote` 偶发卡开机动画；日常修改 FoldNav 配置只需点击「重启系统界面」。
+- **临时 Root 友好**：不写入 `/system`、`/product` 或 `/vendor` 实体分区。
+- **重启区分**：切换全局高度档位需要一次「软重启 Android」（让框架重新扫描 `/product/overlay` 静态 RRO）；仅修改旋转建议、小白条或图标上下位置只需「重启系统界面」（2 秒，不关后台应用，请避免短时间连续多次重启系统界面以防触发 LSPosed 安全模式）。
 
 ## 实现原理与实测数据
 
 <details>
-<summary>展开查看 Hook 细节、RRO 机制与切屏耗时实测</summary>
+<summary>展开查看 Hook 细节、双 RRO 机制、耗电评估与切屏实测</summary>
 
 ### 手势条与底栏占位
 - 在 HyperOS 中，开启系统自带「隐藏手势提示线」会停用导航栏手势条视图链，连带使 `NavigationBar.onRotationProposal` / `RotationButtonController` 旋转建议失效。
@@ -66,18 +70,18 @@ FoldNav 聚焦解决小米 18 Fold 展开内屏的两项核心痛点：
 ### 折叠感知旋转建议
 - 监听 `com.android.systemui.statusbar.phone.FoldStateListener.onDeviceStateChanged(DeviceState)`（通过 `hasProperty(11)` 判断合盖态）。
 - 合盖瞬间于主线程同步调用 `RotationButtonController.setRotateSuggestionButtonState(false, true)`，跳过 100 ms 淡出动画并立即触发 `FloatingRotationButton.hide()` → `removeViewImmediate()`。
-- 在 `NavigationBar.onRotationProposal` 与 `RotationButtonController.setRotateSuggestionButtonState` 拦截外屏/合盖态的新增弹出请求。
 - **实测效果**：消除展开态弹出 `FloatingRotationButton` 后直接合盖导致的 `DequeueBuffer` 超时拖慢，内→外切屏 `FoldScreenListenerStubImpl: Screen on took ... ms.(full stage)` 由 `704–777 ms` 降至 **`480 ms`**。
 
-### 全局内屏 `110 px` 静态 RRO
-- 部分应用（如使用 `ImmersionBar` 的应用）会同时读取 `context.getResources()` 与 `zygote` 的 `Resources.getSystem()` 并取较大值；运行时 `.frro` 无法被 `zygote64` 加载。
-- 配套 `rro-overlay` 为静态 RRO（`priority=1100`，`isStatic=true`），仅覆盖 `res/values-sw550dp/dimens.xml` 中的 `status_bar_height_default` 与 `status_bar_height_portrait` 为 `110px`。
-- `ksu-module` 采用 `skip_mount` + `post-fs-data.sh` 在 `zygote` 启动前通过 `overlayfs` 只读挂载到 `/product/overlay`，兼容 KernelSU `NO_METAMODULE` 环境。
-- **实测效果（未勾选任何普通 App 作用域）**：微博横屏下 `status_bar_view` 从 `140 px` 降至 `110 px`，`main_toolbar` 整体上移 `30 px`，`main_tab_viewpager` 可视高度净增 `30 px`；内屏展开时 `FoldNav` 同步对齐 `DynamicIslandBaseContentView` 超级岛收起终点。
+### 内置双静态 RRO（竖/横屏独立高度）
+- `FoldNav.apk` 内置 33 组竖屏（`72–136 px`）与 45 组横屏（`48–136 px`）已签名静态 RRO（`priority=1100/1101`，`isStatic=true`），均仅限定 `res/values-sw550dp/dimens.xml`：
+  - `local.foldnav.overlay.innerbar` 覆盖 `status_bar_height_default` 与 `status_bar_height_portrait`；
+  - `local.foldnav.overlay.innerbar.land` 覆盖 `status_bar_height_landscape`。
+- 通过内置 `KsuModuleManager` 自动生成 KernelSU 模块并经 `/data/adb/ksud module install` 持久化，采用 `skip_mount` + `post-fs-data.sh` 在 `zygote` 启动前以 `overlayfs` 只读挂载到 `/product/overlay`（兼容 `NO_METAMODULE`），同时在 PID 1 命名空间切换挂载目录以支持软重启即刻生效。
+- **实测效果（紧凑档：竖 `96 px` / 横 `76 px`）**：横屏顶部收回 `64 px` + 底部收回 `66 px` = **整屏有效内容区净增 `130 px`（`+11.9%`）**；普通应用无需勾选作用域，超级岛悬浮胶囊居中对齐至时钟行且保留至少 `12 px` 顶边安全距离。
 
-### 性能与可靠性设计
-- 通过 `ContentObserver`、`DisplayManager.DisplayListener` 与 `FoldStateListener` 异步缓存状态，**热路径零同步 IPC**。
-- 设置界面通过 `Display.getMode()` 读取物理分辨率判断内外屏，分屏/小窗下同样准确；通过 `SharedPreferences` 监听实时刷新同步状态。
+### 内屏竖屏挖孔安全区同步（零额外耗电）
+- 在 `system_server` 中仅 Hook `com.android.server.wm.DisplayFrames.update(...)`，且仅当 `rotation == ROTATION_0 && width == 1672 && height == 2364` 时，通过 `DisplayCutout.replaceSafeInsets(Rect)` 将 `safeInsetTop` 同步钳位为当前激活的竖屏 RRO 高度，完整保留 `boundingRect`（挖孔水平宽度 `164 px`）、横屏右侧 `140 px` 挖孔与外屏 `126 px` 挖孔不变。
+- **耗电评估**：`DisplayFrames.update` 仅在开机、折叠或旋转时调用一次（亮屏滑动、游戏、息屏期间零调用），并缓存 `DisplayCutout` 实例避免重复分配，实测无额外耗电与切屏开销。
 
 </details>
 
@@ -85,16 +89,17 @@ FoldNav 聚焦解决小米 18 Fold 展开内屏的两项核心痛点：
 
 ```text
 .
-├── AndroidManifest.xml          # FoldNav v0.9 清单（包名 local.foldnav）
-├── FoldNav.java                 # SystemUI Hook 主逻辑
+├── AndroidManifest.xml          # FoldNav v1.0 清单（包名 local.foldnav）
+├── FoldNav.java                 # SystemUI 与 system_server 轻量 Hook 逻辑
 ├── ConfigProvider.java          # 仅限 SystemUI 读取的跨进程配置提供者
-├── MainActivity.java            # 深浅色自适应原生设置界面与浮动重启菜单
+├── KsuModuleManager.java        # 内置 KernelSU 双静态 RRO 模块部署与挂载管理
+├── MainActivity.java            # 深浅色自适应原生界面（4 档联动卡片 + 可折叠高级微调）
 ├── assets/xposed_init           # Xposed 入口声明
-├── res/                         # 图标、主题样式与默认作用域
-├── rro-overlay/                 # 内屏 sw550dp 110px 静态 RRO 源码
-├── ksu-module/                  # KernelSU 模块脚本（skip_mount + overlayfs）
-├── scripts/build.ps1            # PowerShell 可复现构建脚本
-└── docs/screenshots/            # 实机界面截图
+├── res/                         # 图标、主题样式与默认作用域（SystemUI + 系统框架）
+├── rro-overlay/                 # 静态 RRO 模板参考源码
+├── ksu-module/                  # KernelSU 模块脚本参考源码
+├── scripts/build.ps1            # PowerShell 可复现构建脚本（含 RRO 构建缓存）
+└── docs/screenshots/            # 实机界面与占位对比截图
 ```
 
 ## 自行编译
@@ -111,11 +116,10 @@ FoldNav 聚焦解决小米 18 Fold 展开内屏的两项核心痛点：
     -ApkSignerJar C:\path\to\apksigner.jar `
     -Keystore C:\path\to\your-keystore.jks `
     -KeyAlias your-alias `
-    -KeyPass your-pass `
-    -BuildKsuModule
+    -KeyPass your-pass
 ```
 
-产物输出至 `dist/`（可通过 `-OutDir` 自定义）。
+脚本会自动编译并签名全部 78 组竖/横屏静态 RRO 预设打入 `FoldNav.apk`（首次约 1 分钟，后续增量编译借助 `build/rro_cache` 仅需约 5 秒），产物输出至 `dist/`（可通过 `-OutDir` 自定义）。
 
 ## 开源协议与致谢
 

@@ -27,8 +27,15 @@ public final class ConfigProvider extends ContentProvider {
         result.putInt("rotationMode", rotationMode);
         result.putBoolean("rotation", rotationMode != 0);
         result.putBoolean("compact", prefs.getBoolean("experimentalLayout", false));
-        result.putInt("paddingDelta", prefs.getInt("paddingDelta", -30));
-        result.putInt("height", prefs.getInt("height", 110));
+        int portH = prefs.getInt("height", 96);
+        int landH = prefs.getInt("landHeight", 76);
+        int defaultPortPad = Math.max(0, Math.min(52, portH - 68));
+        int defaultLandPad = Math.max(0, Math.min(40, landH - 52));
+        result.putInt("height", portH);
+        result.putInt("landHeight", landH);
+        result.putInt("portPad", prefs.getInt("portPad", defaultPortPad));
+        result.putInt("landPad", prefs.getInt("landPad", defaultLandPad));
+        result.putInt("paddingDelta", prefs.getInt("paddingDelta", defaultPortPad - 58));
         prefs.edit().putLong("loaded", System.currentTimeMillis())
                 .putInt("version", prefs.getInt("revision", 0)).apply();
         return result;
