@@ -13,37 +13,27 @@ public final class ConfigProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     static String computeSysUiFingerprint(SharedPreferences prefs) {
+        return computeSysUiFingerprint(prefs, prefs.getBoolean("hotReady", false));
+    }
+
+    static String computeSysUiFingerprint(SharedPreferences prefs, boolean hotReady) {
         boolean enabled = prefs.getBoolean("enabled", false);
-        if (!enabled) return "off";
-        boolean hide = prefs.getBoolean("hide", false);
-        boolean clear = prefs.getBoolean("clear", false);
-        boolean rotEnabled = prefs.contains("rotationEnabled")
-                ? prefs.getBoolean("rotationEnabled", false)
-                : (prefs.contains("rotationMode") && prefs.getInt("rotationMode", 0) != 0);
-        int rotScope = prefs.contains("rotationScope")
-                ? prefs.getInt("rotationScope", 1)
-                : (prefs.getInt("rotationMode", 1) == 2 ? 2 : 1);
-        int rotationMode = rotEnabled ? rotScope : 0;
-        boolean compact = prefs.getBoolean("experimentalLayout", false);
+        boolean clear = enabled && prefs.getBoolean("clear", false);
+        boolean compact = enabled && prefs.getBoolean("experimentalLayout", false);
+        boolean notifWidthComp = enabled && prefs.getBoolean("notifWidthComp", false);
         int portH = prefs.getInt("height", 96);
         int landH = prefs.getInt("landHeight", 76);
         int defaultPortPad = Math.max(0, Math.min(52, portH - 68));
         int defaultLandPad = Math.max(0, Math.min(40, landH - 52));
         int portPad = prefs.getInt("portPad", defaultPortPad);
         int landPad = prefs.getInt("landPad", defaultLandPad);
-        return "on:" + (hide ? 1 : 0) + ":" + (clear ? 1 : 0) + ":" + rotationMode
-                + ":" + (compact ? 1 : 0) + ":" + portH + ":" + landH + ":" + portPad + ":" + landPad;
-    }
-
-    @Override public Bundle call(String method, String arg, Bundle extras) {
-        if (!"load".equals(method) || !"com.android.systemui".equals(getCallingPackage())) {
-            throw new SecurityException("SystemUI only");
+        if (hotReady) {
+            // hide & rotationMode hot-apply live via broadcast; only restart-required fields belong here.
+            return "hot:" + (clear ? 1 : 0) + ":" + (compact ? 1 : 0) + ":" + (notifWidthComp ? 1 : 0)
+                    + ":" + portH + ":" + landH + ":" + portPad + ":" + landPad;
         }
-        SharedPreferences prefs = settings(getContext());
-        Bundle result = new Bundle();
-        result.putBoolean("enabled", prefs.getBoolean("enabled", false));
-        result.putBoolean("hide", prefs.getBoolean("hide", false));
-        result.putBoolean("clear", prefs.getBoolean("clear", false));
+        if (!enabled) return "off";
+        boolean hide = prefs.getBoolean("hide", false);
         boolean rotEnabled = prefs.contains("rotationEnabled")
                 ? prefs.getBoolean("rotationEnabled", false)
                 : (prefs.contains("rotationMode") && prefs.getInt("rotationMode", 0) != 0);
@@ -51,9 +41,28 @@ public final class ConfigProvider extends ContentProvider {
                 ? prefs.getInt("rotationScope", 1)
                 : (prefs.getInt("rotationMode", 1) == 2 ? 2 : 1);
         int rotationMode = rotEnabled ? rotScope : 0;
+        return "on:" + (hide ? 1 : 0) + ":" + (clear ? 1 : 0) + ":" + rotationMode
+                + ":" + (compact ? 1 : 0) + ":" + (notifWidthComp ? 1 : 0)
+                + ":" + portH + ":" + landH + ":" + portPad + ":" + landPad;
+    }
+
+    private static Bundle buildConfigBundle(SharedPreferences prefs) {
+        Bundle result = new Bundle();
+        boolean enabled = prefs.getBoolean("enabled", false);
+        result.putBoolean("enabled", enabled);
+        result.putBoolean("hide", enabled && prefs.getBoolean("hide", false));
+        result.putBoolean("clear", enabled && prefs.getBoolean("clear", false));
+        boolean rotEnabled = prefs.contains("rotationEnabled")
+                ? prefs.getBoolean("rotationEnabled", false)
+                : (prefs.contains("rotationMode") && prefs.getInt("rotationMode", 0) != 0);
+        int rotScope = prefs.contains("rotationScope")
+                ? prefs.getInt("rotationScope", 1)
+                : (prefs.getInt("rotationMode", 1) == 2 ? 2 : 1);
+        int rotationMode = (enabled && rotEnabled) ? rotScope : 0;
         result.putInt("rotationMode", rotationMode);
         result.putBoolean("rotation", rotationMode != 0);
-        result.putBoolean("compact", prefs.getBoolean("experimentalLayout", false));
+        result.putBoolean("compact", enabled && prefs.getBoolean("experimentalLayout", false));
+        result.putBoolean("notifWidthComp", enabled && prefs.getBoolean("notifWidthComp", false));
         int portH = prefs.getInt("height", 96);
         int landH = prefs.getInt("landHeight", 76);
         int defaultPortPad = Math.max(0, Math.min(52, portH - 68));
@@ -63,9 +72,24 @@ public final class ConfigProvider extends ContentProvider {
         result.putInt("portPad", prefs.getInt("portPad", defaultPortPad));
         result.putInt("landPad", prefs.getInt("landPad", defaultLandPad));
         result.putInt("paddingDelta", prefs.getInt("paddingDelta", defaultPortPad - 58));
-        prefs.edit().putLong("loaded", System.currentTimeMillis())
+        return result;
+    }
+
+    @Override public Bundle call(String method, String arg, Bundle extras) {
+        if ((!"load".equals(method) && !"hot_reload".equals(method))
+                || !"com.android.systemui".equals(getCallingPackage())) {
+            throw new SecurityException("SystemUI only");
+        }
+        SharedPreferences prefs = settings(getContext());
+        Bundle result = buildConfigBundle(prefs);
+        if ("hot_reload".equals(method)) {
+            prefs.edit().putLong("loaded", System.currentTimeMillis()).apply();
+            return result;
+        }
+        prefs.edit().putBoolean("hotReady", true)
+                .putLong("loaded", System.currentTimeMillis())
                 .putInt("version", prefs.getInt("revision", 0))
-                .putString("appliedFp", computeSysUiFingerprint(prefs)).apply();
+                .putString("appliedFp", computeSysUiFingerprint(prefs, true)).apply();
         return result;
     }
 

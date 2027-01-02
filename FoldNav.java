@@ -19,15 +19,19 @@ public final class FoldNav implements IXposedHookLoadPackage {
     // Minimum visual height for the StatusBar window so 41px clock/network/battery icons never clip in borrow mode.
     private static final int MIN_VISUAL_H = 54;
 
-    private boolean compact, outerCompact, clear, reportedTop, reportedOuterTop, reportedBottom, reportedFailure, reportedIsland, reportedFoldHide;
+    private boolean compact, outerCompact, clear, notifWidthComp, reportedTop, reportedOuterTop, reportedBottom, reportedFailure, reportedIsland, reportedFoldHide;
+    private boolean reportedNotifComp;
     private int portHeight, landHeight, portVisualH, landVisualH, portPadding, landPadding;
     private int outerHeight, outerVisualH, outerPadTop, outerPadBottom;
-    private int rotationMode = ROTATION_INNER_ONLY;
+    private volatile boolean hidePill;
+    private volatile int rotationMode = ROTATION_INNER_ONLY;
     private volatile boolean folded, innerScreen, gestureMode;
     private volatile Boolean lastFoldState;
     private Class<?> islandBase;
     private android.os.Handler mainHandler;
     private final java.util.Set<Object> rotationControllers =
+            java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
+    private final java.util.Set<View> navHandleViews =
             java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
 
     // system_server (android) portrait cutout safeInsetTop sync state (separate caches for inner & outer).
@@ -57,17 +61,7 @@ public final class FoldNav implements IXposedHookLoadPackage {
                     Bundle config = context.getContentResolver().call(
                             Uri.parse("content://local.foldnav.settings"), "load", null, null);
                     if (config == null) return;
-                    if (config.getBoolean("enabled")) {
-                        install(context, app.classLoader, config);
-                    } else if (Settings.Secure.getInt(context.getContentResolver(),
-                            "show_rotation_suggestions", -1) == -1) {
-                        // FoldNav master switch is OFF, but our system_server hook enabled the default=1.
-                        // Suppress rotation suggestions in SystemUI so toggling OFF works immediately
-                        // without requiring a full LSPosed disable + soft reboot.
-                        rotationMode = ROTATION_OFF;
-                        installRotationHooks(app.classLoader);
-                        XposedBridge.log("FoldNav: disabled -> suppress rotation suggestions");
-                    }
+                    install(context, app.classLoader, config);
                 } catch (Throwable failure) {
                     XposedBridge.log("FoldNav: settings unavailable " + failure);
                 }
@@ -234,14 +228,17 @@ public final class FoldNav implements IXposedHookLoadPackage {
     }
 
     private void install(Context context, ClassLoader loader, Bundle config) {
-        compact = config.getBoolean("compact");
-        clear = config.getBoolean("clear");
+        boolean masterEnabled = config.getBoolean("enabled");
+        compact = masterEnabled && config.getBoolean("compact");
+        clear = masterEnabled && config.getBoolean("clear");
+        notifWidthComp = masterEnabled && config.getBoolean("notifWidthComp");
+        hidePill = masterEnabled && config.getBoolean("hide");
         portHeight = Math.max(72, Math.min(140, config.getInt("height", 96)));
         landHeight = Math.max(48, Math.min(140, config.getInt("landHeight", 76)));
 
-        int rroPort = detectActiveRroHeight(context, "local.foldnav.overlay.innerbar", 60, 160);
-        int rroLand = detectActiveRroHeight(context, "local.foldnav.overlay.innerbar.land", 24, 160);
-        int rroOuter = detectActiveRroHeight(context, "local.foldnav.overlay.outerbar", 56, 130);
+        int rroPort = masterEnabled ? detectActiveRroHeight(context, "local.foldnav.overlay.innerbar", 60, 160) : -1;
+        int rroLand = masterEnabled ? detectActiveRroHeight(context, "local.foldnav.overlay.innerbar.land", 24, 160) : -1;
+        int rroOuter = masterEnabled ? detectActiveRroHeight(context, "local.foldnav.overlay.outerbar", 56, 130) : -1;
         if (rroPort > 0) {
             compact = true;
             portHeight = rroPort;
@@ -262,34 +259,39 @@ public final class FoldNav implements IXposedHookLoadPackage {
         portVisualH = Math.max(portHeight, MIN_VISUAL_H);
         landVisualH = Math.max(landHeight, MIN_VISUAL_H);
 
-        rotationMode = config.getInt("rotationMode",
-                config.getBoolean("rotation", true) ? ROTATION_INNER_ONLY : ROTATION_OFF);
+        rotationMode = masterEnabled
+                ? config.getInt("rotationMode", config.getBoolean("rotation", true) ? ROTATION_INNER_ONLY : ROTATION_OFF)
+                : ROTATION_OFF;
         mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-        boolean needFoldState = compact || outerCompact || rotationMode != ROTATION_ALL;
-        if (needFoldState) {
-            android.hardware.display.DisplayManager dm =
-                    context.getSystemService(android.hardware.display.DisplayManager.class);
-            if (dm != null) {
-                Display def = dm.getDisplay(Display.DEFAULT_DISPLAY);
-                innerScreen = def != null && isInner(def);
-                folded = !innerScreen;
-                dm.registerDisplayListener(new android.hardware.display.DisplayManager.DisplayListener() {
-                    @Override public void onDisplayAdded(int displayId) {}
-                    @Override public void onDisplayRemoved(int displayId) {}
-                    @Override public void onDisplayChanged(int displayId) {
-                        if (displayId != Display.DEFAULT_DISPLAY) return;
-                        Display d = dm.getDisplay(Display.DEFAULT_DISPLAY);
-                        boolean nowInner = d != null && isInner(d);
-                        innerScreen = nowInner;
-                        if (lastFoldState == null) folded = !nowInner;
-                        if (!nowInner && rotationMode == ROTATION_INNER_ONLY) {
-                            hideRotationButtonsNow();
-                        }
+
+        // Always attach fold listener, rotation hooks, gesture-pill draw hook & live reload receiver
+        // so rotation mode and gesture pill visibility hot-switch in 0ms without restarting SystemUI.
+        android.hardware.display.DisplayManager dm =
+                context.getSystemService(android.hardware.display.DisplayManager.class);
+        if (dm != null) {
+            Display def = dm.getDisplay(Display.DEFAULT_DISPLAY);
+            innerScreen = def != null && isInner(def);
+            folded = !innerScreen;
+            dm.registerDisplayListener(new android.hardware.display.DisplayManager.DisplayListener() {
+                @Override public void onDisplayAdded(int displayId) {}
+                @Override public void onDisplayRemoved(int displayId) {}
+                @Override public void onDisplayChanged(int displayId) {
+                    if (displayId != Display.DEFAULT_DISPLAY) return;
+                    Display d = dm.getDisplay(Display.DEFAULT_DISPLAY);
+                    boolean nowInner = d != null && isInner(d);
+                    innerScreen = nowInner;
+                    if (lastFoldState == null) folded = !nowInner;
+                    if (!nowInner && rotationMode == ROTATION_INNER_ONLY) {
+                        hideRotationButtonsNow();
                     }
-                }, mainHandler);
-            }
-            installFoldStateHook(loader);
+                }
+            }, mainHandler);
         }
+        installFoldStateHook(loader);
+        installHidePillHook(loader);
+        installRotationHooks(loader);
+        registerSysUiHotReloadReceiver(context);
+
         if (clear) {
             android.content.ContentResolver resolver = context.getContentResolver();
             gestureMode = Settings.Secure.getInt(resolver, "navigation_mode", -1) == 2;
@@ -300,21 +302,18 @@ public final class FoldNav implements IXposedHookLoadPackage {
                         }
                     });
         }
-        if (config.getBoolean("hide")) {
-            hook(UI + ".navigationbar.gestural.NavigationHandle", loader, "onDraw",
-                    Canvas.class, XC_MethodReplacement.DO_NOTHING);
-        }
-        if (rotationMode != ROTATION_ALL) {
-            installRotationHooks(loader);
+        if (compact || outerCompact || notifWidthComp) {
+            if (compact || outerCompact) {
+                int maxPortPad = Math.max(0, portVisualH - 44);
+                int maxLandPad = Math.max(0, landVisualH - 44);
+                int fallbackPortPad = Math.max(0, Math.min(maxPortPad, portVisualH - 68));
+                int fallbackLandPad = Math.max(0, Math.min(maxLandPad, landVisualH - 52));
+                portPadding = Math.max(0, Math.min(maxPortPad, config.getInt("portPad", fallbackPortPad)));
+                landPadding = Math.max(0, Math.min(maxLandPad, config.getInt("landPad", fallbackLandPad)));
+            }
+            installDimensions(context, loader);
         }
         if (compact || outerCompact) {
-            int maxPortPad = Math.max(0, portVisualH - 44);
-            int maxLandPad = Math.max(0, landVisualH - 44);
-            int fallbackPortPad = Math.max(0, Math.min(maxPortPad, portVisualH - 68));
-            int fallbackLandPad = Math.max(0, Math.min(maxLandPad, landVisualH - 52));
-            portPadding = Math.max(0, Math.min(maxPortPad, config.getInt("portPad", fallbackPortPad)));
-            landPadding = Math.max(0, Math.min(maxLandPad, config.getInt("landPad", fallbackLandPad)));
-            installDimensions(context, loader);
             hook("com.android.internal.policy.SystemBarUtils", loader, "getStatusBarHeight",
                     Context.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam call) {
@@ -358,6 +357,7 @@ public final class FoldNav implements IXposedHookLoadPackage {
             });
         }
         XposedBridge.log("FoldNav: configured clear=" + clear + " compact=" + compact
+                + " notifWidthComp=" + notifWidthComp
                 + " port=" + portHeight + "(vis=" + portVisualH + ",pad=" + portPadding + ")"
                 + " land=" + landHeight + "(vis=" + landVisualH + ",pad=" + landPadding + ")"
                 + (outerCompact ? (" outer=" + outerHeight + "(vis=" + outerVisualH + ",top=" + outerPadTop + ",bot=" + outerPadBottom + ")") : "")
@@ -400,6 +400,72 @@ public final class FoldNav implements IXposedHookLoadPackage {
         for (String method : new String[]{"addView", "updateViewLayout"}) {
             hook("android.view.WindowManagerImpl", loader, method, View.class,
                     ViewGroup.LayoutParams.class, windowHook);
+        }
+    }
+
+    private void installHidePillHook(ClassLoader loader) {
+        hook(UI + ".navigationbar.gestural.NavigationHandle", loader, "onDraw",
+                Canvas.class, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam call) {
+                if (call.thisObject instanceof View) {
+                    navHandleViews.add((View) call.thisObject);
+                }
+                if (hidePill) {
+                    call.setResult(null);
+                }
+            }
+        });
+    }
+
+    private void invalidateNavHandlesNow() {
+        Runnable task = () -> {
+            View[] snapshot;
+            synchronized (navHandleViews) {
+                snapshot = navHandleViews.toArray(new View[0]);
+            }
+            for (View v : snapshot) {
+                if (v != null) {
+                    try { v.invalidate(); } catch (Throwable ignored) {}
+                }
+            }
+        };
+        if (mainHandler == null || android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            task.run();
+        } else {
+            mainHandler.post(task);
+        }
+    }
+
+    private void registerSysUiHotReloadReceiver(Context context) {
+        try {
+            android.content.BroadcastReceiver receiver = new android.content.BroadcastReceiver() {
+                @Override public void onReceive(Context c, android.content.Intent intent) {
+                    try {
+                        Bundle cfg = context.getContentResolver().call(
+                                Uri.parse("content://local.foldnav.settings"), "hot_reload", null, null);
+                        if (cfg == null) return;
+                        boolean master = cfg.getBoolean("enabled");
+                        boolean newHide = master && cfg.getBoolean("hide");
+                        int newRot = master ? cfg.getInt("rotationMode", ROTATION_OFF) : ROTATION_OFF;
+                        boolean hideChanged = (newHide != hidePill);
+                        hidePill = newHide;
+                        rotationMode = newRot;
+                        if (hideChanged) invalidateNavHandlesNow();
+                        if (newRot == ROTATION_OFF
+                                || (newRot == ROTATION_INNER_ONLY && (folded || !innerScreen))) {
+                            hideRotationButtonsNow();
+                        }
+                        XposedBridge.log("FoldNav: hot-reload hide=" + hidePill + " rotationMode=" + rotationMode);
+                    } catch (Throwable t) {
+                        XposedBridge.log("FoldNav: hot-reload failed " + t);
+                    }
+                }
+            };
+            context.registerReceiver(receiver,
+                    new android.content.IntentFilter("local.foldnav.ACTION_RELOAD_SYSUI"),
+                    null, mainHandler, Context.RECEIVER_EXPORTED);
+        } catch (Throwable t) {
+            XposedBridge.log("FoldNav: hot-reload receiver failed " + t);
         }
     }
 
@@ -501,21 +567,50 @@ public final class FoldNav implements IXposedHookLoadPackage {
 
     private void installDimensions(Context context, ClassLoader loader) {
         Resources res = context.getResources();
-        int bar = res.getIdentifier("status_bar_height", "dimen", "android");
-        int portrait = res.getIdentifier("status_bar_height_portrait", "dimen", "android");
-        int landscape = res.getIdentifier("status_bar_height_landscape", "dimen", "android");
-        int top = res.getIdentifier("status_bar_padding_top", "dimen", UI);
-        int bottom = res.getIdentifier("status_bar_padding_bottom", "dimen", UI);
+        int bar = (compact || outerCompact) ? res.getIdentifier("status_bar_height", "dimen", "android") : 0;
+        int portrait = (compact || outerCompact) ? res.getIdentifier("status_bar_height_portrait", "dimen", "android") : 0;
+        int landscape = (compact || outerCompact) ? res.getIdentifier("status_bar_height_landscape", "dimen", "android") : 0;
+        int top = (compact || outerCompact) ? res.getIdentifier("status_bar_padding_top", "dimen", UI) : 0;
+        int bottom = (compact || outerCompact) ? res.getIdentifier("status_bar_padding_bottom", "dimen", UI) : 0;
+        int notifW = notifWidthComp ? res.getIdentifier("notification_panel_width", "dimen", UI) : 0;
+        int notifLockW = notifWidthComp ? res.getIdentifier("notification_panel_width_lockscreen", "dimen", UI) : 0;
+        int notifOuterW = notifWidthComp ? res.getIdentifier("notification_panel_width_outer_port", "dimen", UI) : 0;
+        int qsW = notifWidthComp ? res.getIdentifier("qs_panel_width", "dimen", UI) : 0;
         XC_MethodHook dimensions = new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam call) {
                 int id = (int) call.args[0];
-                if (id == 0 || (id != bar && id != portrait && id != landscape && id != top && id != bottom)
-                        || call.hasThrowable()) return;
+                if (id == 0 || call.hasThrowable()) return;
+                boolean isNotifDimen = notifWidthComp && (id == notifW || id == notifLockW || id == notifOuterW || id == qsW);
+                boolean isBarDimen = (compact || outerCompact)
+                        && (id == bar || id == portrait || id == landscape || id == top || id == bottom);
+                if (!isNotifDimen && !isBarDimen) return;
                 Resources resources = (Resources) call.thisObject;
                 android.util.DisplayMetrics metrics = resources.getDisplayMetrics();
                 boolean matchInner = innerSize(metrics.widthPixels, metrics.heightPixels);
                 boolean matchOuter = !matchInner && outerSize(metrics.widthPixels, metrics.heightPixels);
                 if (!matchInner && !matchOuter) return;
+
+                if (isNotifDimen) {
+                    if (metrics.densityDpi <= 0 || metrics.densityDpi >= 440) return;
+                    if (!UI.equals(resources.getResourcePackageName(id))) return;
+                    Object resultObj = call.getResult();
+                    if (resultObj instanceof Number) {
+                        float origPx = ((Number) resultObj).floatValue();
+                        if (origPx <= 0f) return; // Keep match_parent (-1) untouched.
+                        float maxAllowed = Math.max(origPx, metrics.widthPixels - 40f);
+                        float compensated = Math.min(maxAllowed, origPx * (440f / metrics.densityDpi));
+                        if (resultObj instanceof Float) call.setResult(compensated);
+                        else call.setResult(Math.round(compensated));
+                        if (!reportedNotifComp) {
+                            XposedBridge.log("FoldNav: compensated shade panel width "
+                                    + Math.round(origPx) + " -> " + Math.round(compensated)
+                                    + " px (dpi=" + metrics.densityDpi + ", w=" + metrics.widthPixels + ")");
+                            reportedNotifComp = true;
+                        }
+                    }
+                    return;
+                }
+
                 if ((id == top || id == bottom) && !UI.equals(resources.getResourcePackageName(id))) return;
 
                 int value;

@@ -35,17 +35,20 @@ final class KsuModuleManager {
         final boolean ksuAvailable;
         final boolean installed;
         final boolean legacyInstalled;
+        final boolean legacyMountPath;
         final int configuredPort;
         final int configuredLand;
         final boolean configuredOuterEnabled;
         final int configuredOuter;
 
         State(boolean rootGranted, boolean ksuAvailable, boolean installed, boolean legacyInstalled,
-              int configuredPort, int configuredLand, boolean configuredOuterEnabled, int configuredOuter) {
+              boolean legacyMountPath, int configuredPort, int configuredLand,
+              boolean configuredOuterEnabled, int configuredOuter) {
             this.rootGranted = rootGranted;
             this.ksuAvailable = ksuAvailable;
             this.installed = installed;
             this.legacyInstalled = legacyInstalled;
+            this.legacyMountPath = legacyMountPath;
             this.configuredPort = configuredPort;
             this.configuredLand = configuredLand;
             this.configuredOuterEnabled = configuredOuterEnabled;
@@ -120,8 +123,13 @@ final class KsuModuleManager {
 
     static State queryState() {
         String cmd = "if [ -x /data/adb/ksud ]; then echo KSU=1; else echo KSU=0; fi; "
-                + "INST=0; LEGACY=0; CFG_P=-1; CFG_L=-1; CFG_OE=-1; CFG_O=-1; "
+                + "INST=0; LEGACY=0; LEGACY_MNT=0; CFG_P=-1; CFG_L=-1; CFG_OE=-1; CFG_O=-1; "
                 + "if [ -d /data/adb/modules/" + LEGACY_MOD_ID + " ] && [ ! -f /data/adb/modules/" + LEGACY_MOD_ID + "/remove ]; then LEGACY=1; fi; "
+                + "if grep -qE 'foldnav_innerbar/overlay|foldnav_rro_' /proc/1/mounts 2>/dev/null; then LEGACY_MNT=1; fi; "
+                + "PFD=''; "
+                + "if [ -f /data/adb/modules_update/" + MOD_ID + "/post-fs-data.sh ]; then PFD=/data/adb/modules_update/" + MOD_ID + "/post-fs-data.sh; "
+                + "elif [ -f /data/adb/modules/" + MOD_ID + "/post-fs-data.sh ]; then PFD=/data/adb/modules/" + MOD_ID + "/post-fs-data.sh; fi; "
+                + "if [ -n \"$PFD\" ] && ! grep -q '\\.ovl_rro' \"$PFD\" 2>/dev/null; then LEGACY_MNT=1; fi; "
                 + "if [ -f /data/adb/foldnav_innerbar.conf ]; then "
                 + "  . /data/adb/foldnav_innerbar.conf 2>/dev/null; "
                 + "  [ \"$ENABLED\" = \"1\" ] && INST=1; "
@@ -149,16 +157,17 @@ final class KsuModuleManager {
                 + "  fi; "
                 + "done; "
                 + "[ \"$CFG_OE\" = \"-1\" ] && CFG_OE=0; "
-                + "echo INST=$INST; echo LEGACY=$LEGACY; echo CFG_P=$CFG_P; echo CFG_L=$CFG_L; echo CFG_OE=$CFG_OE; echo CFG_O=$CFG_O";
+                + "echo INST=$INST; echo LEGACY=$LEGACY; echo LEGACY_MNT=$LEGACY_MNT; echo CFG_P=$CFG_P; echo CFG_L=$CFG_L; echo CFG_OE=$CFG_OE; echo CFG_O=$CFG_O";
         ExecOut out = runSu(cmd, 10);
-        if (!out.ok) return new State(false, false, false, false, -1, -1, false, -1);
-        boolean ksu = false, inst = false, legacy = false, outerEn = false;
+        if (!out.ok) return new State(false, false, false, false, false, -1, -1, false, -1);
+        boolean ksu = false, inst = false, legacy = false, legacyMnt = false, outerEn = false;
         int cfgP = -1, cfgL = -1, cfgO = -1;
         for (String line : out.output.split("\n")) {
             line = line.trim();
             if ("KSU=1".equals(line)) ksu = true;
             else if ("INST=1".equals(line)) inst = true;
             else if ("LEGACY=1".equals(line)) legacy = true;
+            else if ("LEGACY_MNT=1".equals(line)) legacyMnt = true;
             else if ("CFG_OE=1".equals(line)) outerEn = true;
             else if (line.startsWith("CFG_P=")) {
                 try { cfgP = Integer.parseInt(line.substring(6).trim()); } catch (NumberFormatException ignored) {}
@@ -168,10 +177,63 @@ final class KsuModuleManager {
                 try { cfgO = Integer.parseInt(line.substring(6).trim()); } catch (NumberFormatException ignored) {}
             }
         }
-        return new State(true, ksu, inst, legacy, cfgP, cfgL, outerEn, cfgO);
+        return new State(true, ksu, inst, legacy, legacyMnt, cfgP, cfgL, outerEn, cfgO);
+    }
+
+    static final String PENDING_MOUNT_FILE = "/data/adb/foldnav_pending_overlay";
+    static final String STAGE_PREFIX = "/data/resource-cache/.ovl_rro";
+
+    static String buildSoftRebootCommand() {
+        return "PENDING='" + PENDING_MOUNT_FILE + "'; "
+                + "if [ -f \"$PENDING\" ]; then "
+                + "  TARGET=$(cat \"$PENDING\" 2>/dev/null); "
+                + "  rm -f \"$PENDING\"; "
+                + "  N=0; while [ $N -lt 4 ] && grep -qE '\\.ovl_rro|foldnav_rro|foldnav_innerbar' /proc/1/mounts 2>/dev/null; do "
+                + "    nsenter -m -t 1 -- umount -l /product/overlay 2>/dev/null || break; "
+                + "    N=$((N+1)); "
+                + "  done; "
+                + "  rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
+                + "   /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
+                + "   /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap; "
+                + "  rm -rf /data/local/tmp/foldnav_rro_*; "
+                + "  if [ \"$TARGET\" = 'UNMOUNT' ]; then "
+                + "    rm -rf " + STAGE_PREFIX + "*; "
+                + "  elif [ -n \"$TARGET\" ] && [ -d \"$TARGET\" ]; then "
+                + "    nsenter -m -t 1 -- mount -t overlay overlay -o \"ro,lowerdir=${TARGET}:/product/overlay\" /product/overlay; "
+                + "    for old in " + STAGE_PREFIX + "*; do [ \"$old\" = \"$TARGET\" ] || rm -rf \"$old\" 2>/dev/null || true; done; "
+                + "  fi; "
+                + "fi; "
+                + "setprop ctl.restart zygote";
+    }
+
+    static Result applyNativeDpi(int targetDpi) {
+        String cmd;
+        if (targetDpi >= 440 || targetDpi <= 0) {
+            cmd = "wm density reset -d 1 >/dev/null 2>&1 || true; "
+                    + "wm density reset -d 0; "
+                    + "echo DPI_OK";
+        } else {
+            int safe = Math.max(384, Math.min(440, targetDpi));
+            cmd = "wm density " + safe + " -d 1 >/dev/null 2>&1 || true; "
+                    + "wm density " + safe + " -d 0; "
+                    + "echo DPI_OK";
+        }
+        ExecOut out = runSu(cmd, 10);
+        if (out.ok && out.output.contains("DPI_OK")) {
+            return new Result(true, targetDpi >= 440
+                    ? "已通过系统原生接口恢复内外屏原厂 DPI（440）"
+                    : ("已通过系统原生接口同步内外屏为 " + targetDpi + " dpi"));
+        }
+        return new Result(false, "设置 DPI 失败，请检查 Root 授权：" + trimErr(out.output));
     }
 
     static Result factoryRestore() {
+        String cleanUnmounted = "CUR_MNT=$(grep -oE '(/data/resource-cache/\\.ovl_rro[^: ]*|/data/local/tmp/foldnav_rro_[^: ]*)' /proc/1/mounts 2>/dev/null || true); "
+                + "for old in " + STAGE_PREFIX + "* /data/local/tmp/foldnav_rro_*; do "
+                + "  [ -e \"$old\" ] || continue; "
+                + "  case \"$CUR_MNT\" in *\"$old\"*) continue ;; esac; "
+                + "  rm -rf \"$old\" 2>/dev/null || true; "
+                + "done; ";
         String cmd = "KSUD=/data/adb/ksud; "
                 + "if [ -x \"$KSUD\" ]; then "
                 + "  \"$KSUD\" module uninstall " + MOD_ID + " >/dev/null 2>&1 || true; "
@@ -180,19 +242,15 @@ final class KsuModuleManager {
                 + "rm -rf /data/adb/modules/" + MOD_ID + " /data/adb/modules_update/" + MOD_ID
                 + " /data/adb/modules/" + LEGACY_MOD_ID + " /data/adb/modules_update/" + LEGACY_MOD_ID
                 + " /data/adb/foldnav_innerbar.conf; "
-                + "N=0; while [ $N -lt 4 ] && grep -qE 'foldnav_rro|foldnav_innerbar' /proc/1/mounts 2>/dev/null; do "
-                + "  nsenter -m -t 1 -- umount -l /product/overlay 2>/dev/null || break; "
-                + "  N=$((N+1)); "
-                + "done; "
-                + "rm -rf /data/local/tmp/foldnav_rro_*; "
-                + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
-                + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
-                + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap; "
+                + cleanUnmounted
+                + "printf 'UNMOUNT\\n' > " + PENDING_MOUNT_FILE + "; "
+                + "wm density reset -d 1 >/dev/null 2>&1 || true; "
+                + "wm density reset -d 0 >/dev/null 2>&1 || true; "
                 + "settings delete secure show_rotation_suggestions >/dev/null 2>&1 || true; "
                 + "echo RESTORE_OK";
         ExecOut out = runSu(cmd, 25);
         if (out.ok && out.output.contains("RESTORE_OK")) {
-            return new Result(true, "已清理全部模块与旋转建议残留键值，软重启或重启后完全恢复原厂");
+            return new Result(true, "已清理模块、恢复原厂 DPI 与旋转建议键值，软重启或重启后生效");
         }
         return new Result(false, "还原失败，请检查 Root 授权：" + trimErr(out.output));
     }
@@ -203,6 +261,12 @@ final class KsuModuleManager {
         int landH = snapLandHeight(rawLand);
         int outerH = snapOuterHeight(rawOuter);
         if (!enable) {
+            String cleanUnmounted = "CUR_MNT=$(grep -oE '(/data/resource-cache/\\.ovl_rro[^: ]*|/data/local/tmp/foldnav_rro_[^: ]*)' /proc/1/mounts 2>/dev/null || true); "
+                    + "for old in " + STAGE_PREFIX + "* /data/local/tmp/foldnav_rro_*; do "
+                    + "  [ -e \"$old\" ] || continue; "
+                    + "  case \"$CUR_MNT\" in *\"$old\"*) continue ;; esac; "
+                    + "  rm -rf \"$old\" 2>/dev/null || true; "
+                    + "done; ";
             String cmd = "KSUD=/data/adb/ksud; "
                     + "if [ -x \"$KSUD\" ]; then "
                     + "  \"$KSUD\" module uninstall " + MOD_ID + " >/dev/null 2>&1 || true; "
@@ -211,14 +275,8 @@ final class KsuModuleManager {
                     + "rm -rf /data/adb/modules/" + MOD_ID + " /data/adb/modules_update/" + MOD_ID
                     + " /data/adb/modules/" + LEGACY_MOD_ID + " /data/adb/modules_update/" + LEGACY_MOD_ID
                     + " /data/adb/foldnav_innerbar.conf; "
-                    + "N=0; while [ $N -lt 4 ] && grep -qE 'foldnav_rro|foldnav_innerbar' /proc/1/mounts 2>/dev/null; do "
-                    + "  nsenter -m -t 1 -- umount -l /product/overlay 2>/dev/null || break; "
-                    + "  N=$((N+1)); "
-                    + "done; "
-                    + "rm -rf /data/local/tmp/foldnav_rro_*; "
-                    + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
-                    + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
-                    + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap; "
+                    + cleanUnmounted
+                    + "printf 'UNMOUNT\\n' > " + PENDING_MOUNT_FILE + "; "
                     + "echo UNINSTALL_OK";
             ExecOut out = runSu(cmd, 25);
             if (out.ok && out.output.contains("UNINSTALL_OK")) {
@@ -258,8 +316,7 @@ final class KsuModuleManager {
         String landPath = stagedLandApk.getAbsolutePath();
         String outerPath = stagedOuterApk.getAbsolutePath();
         String zipPath = stagedZip.getAbsolutePath();
-        String liveDir = "/data/local/tmp/foldnav_rro_p" + portH + "_l" + landH
-                + (outerEnable ? ("_o" + outerH) : "") + "_" + System.currentTimeMillis();
+        String liveDir = STAGE_PREFIX + "_" + System.currentTimeMillis();
         String outerCopyCmd = outerEnable
                 ? ("cp -f '" + outerPath + "' '" + liveDir + "/FoldNavOuterBarOverlay.apk'; "
                    + "chown 0:0 '" + liveDir + "/FoldNavOuterBarOverlay.apk'; "
@@ -277,10 +334,6 @@ final class KsuModuleManager {
                 + "\\nOUTER_ENABLED=" + (outerEnable ? 1 : 0) + "\\nOUTER_HEIGHT=" + outerH
                 + "\\n' > /data/adb/foldnav_innerbar.conf; "
                 + "chmod 644 /data/adb/foldnav_innerbar.conf; "
-                + "N=0; while [ $N -lt 4 ] && grep -qE 'foldnav_rro|foldnav_innerbar' /proc/1/mounts 2>/dev/null; do "
-                + "  nsenter -m -t 1 -- umount -l /product/overlay 2>/dev/null || break; "
-                + "  N=$((N+1)); "
-                + "done; "
                 + "mkdir -p '" + liveDir + "'; "
                 + "cp -f '" + portPath + "' '" + liveDir + "/FoldNavInnerBarOverlay.apk'; "
                 + "cp -f '" + landPath + "' '" + liveDir + "/FoldNavInnerLandOverlay.apk'; "
@@ -289,11 +342,14 @@ final class KsuModuleManager {
                 + "chmod 644 '" + liveDir + "/FoldNavInnerBarOverlay.apk' '" + liveDir + "/FoldNavInnerLandOverlay.apk'; "
                 + "chcon u:object_r:system_file:s0 '" + liveDir + "' '" + liveDir + "/FoldNavInnerBarOverlay.apk' '" + liveDir + "/FoldNavInnerLandOverlay.apk' 2>/dev/null || true; "
                 + outerCopyCmd
-                + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
-                + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
-                + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap; "
-                + "nsenter -m -t 1 -- mount -t overlay overlay -o 'ro,lowerdir=" + liveDir + ":/product/overlay' /product/overlay; "
-                + "for old in /data/local/tmp/foldnav_rro_*; do [ \"$old\" = '" + liveDir + "' ] || rm -rf \"$old\" 2>/dev/null || true; done; "
+                + "printf '%s\\n' '" + liveDir + "' > " + PENDING_MOUNT_FILE + "; "
+                + "CUR_MNT=$(grep -oE '(/data/resource-cache/\\.ovl_rro[^: ]*|/data/local/tmp/foldnav_rro_[^: ]*)' /proc/1/mounts 2>/dev/null || true); "
+                + "for old in " + STAGE_PREFIX + "* /data/local/tmp/foldnav_rro_*; do "
+                + "  [ -e \"$old\" ] || continue; "
+                + "  [ \"$old\" = '" + liveDir + "' ] && continue; "
+                + "  case \"$CUR_MNT\" in *\"$old\"*) continue ;; esac; "
+                + "  rm -rf \"$old\" 2>/dev/null || true; "
+                + "done; "
                 + "echo INSTALL_OK";
 
         ExecOut out = runSu(cmd, 30);
@@ -323,7 +379,7 @@ final class KsuModuleManager {
         int vc = portH * 1000 + landH;
         String moduleProp = "id=" + MOD_ID + "\n"
                 + "name=FoldNav 全局状态栏高度 (RRO)\n"
-                + "version=v1.5-p" + portH + "-l" + landH + (outerEnable ? ("-o" + outerH) : "") + "\n"
+                + "version=v1.6-p" + portH + "-l" + landH + (outerEnable ? ("-o" + outerH) : "") + "\n"
                 + "versionCode=" + vc + "\n"
                 + "author=Lcmagi\n"
                 + "description=Managed by FoldNav app. Static RROs: inner portrait=" + portH
@@ -346,14 +402,19 @@ final class KsuModuleManager {
 
         String postFsData = "#!/system/bin/sh\n"
                 + "MODDIR=\"${0%/*}\"\n"
-                + "LAYER=\"$MODDIR/overlay\"\n"
-                + "[ -f \"$LAYER/FoldNavInnerBarOverlay.apk\" ] || exit 0\n"
+                + "SRC=\"$MODDIR/overlay\"\n"
+                + "STAGE=\"" + STAGE_PREFIX + "\"\n"
+                + "[ -f \"$SRC/FoldNavInnerBarOverlay.apk\" ] || exit 0\n"
                 + "[ -d /product/overlay ] || exit 0\n"
-                + "grep -q \"$LAYER\" /proc/mounts && exit 0\n"
-                + "chown 0:0 \"$LAYER\" \"$LAYER/\"*.apk 2>/dev/null\n"
-                + "chmod 755 \"$LAYER\" 2>/dev/null\n"
-                + "chmod 644 \"$LAYER/\"*.apk 2>/dev/null\n"
-                + "chcon u:object_r:system_file:s0 \"$LAYER\" \"$LAYER/\"*.apk 2>/dev/null\n"
+                + "[ -d /data/resource-cache ] || exit 0\n"
+                + "grep -q \"\\.ovl_rro\" /proc/mounts && exit 0\n"
+                + "rm -rf " + STAGE_PREFIX + "* /data/local/tmp/foldnav_rro_* 2>/dev/null || true\n"
+                + "mkdir \"$STAGE\" 2>/dev/null || exit 0\n"
+                + "cp -f \"$SRC/\"*.apk \"$STAGE/\" 2>/dev/null || exit 0\n"
+                + "chown 0:0 \"$STAGE\" \"$STAGE/\"*.apk 2>/dev/null\n"
+                + "chmod 755 \"$STAGE\" 2>/dev/null\n"
+                + "chmod 644 \"$STAGE/\"*.apk 2>/dev/null\n"
+                + "chcon u:object_r:system_file:s0 \"$STAGE\" \"$STAGE/\"*.apk 2>/dev/null\n"
                 + "CUR=$(cat \"$MODDIR/config\" 2>/dev/null)\n"
                 + "PREV=$(cat \"$MODDIR/.applied_config\" 2>/dev/null)\n"
                 + "if [ \"$CUR\" != \"$PREV\" ]; then\n"
@@ -362,13 +423,14 @@ final class KsuModuleManager {
                 + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap\n"
                 + "  printf '%s\\n' \"$CUR\" > \"$MODDIR/.applied_config\" 2>/dev/null\n"
                 + "fi\n"
-                + "mount -t overlay overlay -o \"ro,lowerdir=$LAYER:/product/overlay\" /product/overlay 2>/dev/null || true\n"
+                + "mount -t overlay overlay -o \"ro,lowerdir=$STAGE:/product/overlay\" /product/overlay 2>/dev/null || true\n"
                 + "exit 0\n";
 
         String uninstall = "#!/system/bin/sh\n"
                 + "rm -f /data/resource-cache/product@overlay@FoldNavInnerBarOverlay.apk@idmap"
                 + " /data/resource-cache/product@overlay@FoldNavInnerLandOverlay.apk@idmap"
                 + " /data/resource-cache/product@overlay@FoldNavOuterBarOverlay.apk@idmap\n"
+                + "rm -rf " + STAGE_PREFIX + "* /data/local/tmp/foldnav_rro_*\n"
                 + "rm -f /data/adb/foldnav_innerbar.conf\n";
 
         String action = "#!/system/bin/sh\n"

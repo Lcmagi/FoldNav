@@ -1,9 +1,9 @@
 {
-  "versionCode": 15,
-  "versionName": "1.5",
-  "tag": "v1.5",
-  "releaseUrl": "https://github.com/Lcmagi/FoldNav/releases/tag/v1.5",
-  "apkUrl": "https://github.com/Lcmagi/FoldNav/releases/download/v1.5/FoldNav-v1.5.apk",
-  "mirrorUrl": "https://hk.gh-proxy.com/https://github.com/Lcmagi/FoldNav/releases/download/v1.5/FoldNav-v1.5.apk",
-  "notes": "1. 全新 Fluent 2 × Miuix 三标签页自适应折叠屏界面（导航 / 状态栏 / 设置），外屏底部悬浮毛玻璃胶囊支持随滑动缩放形变，内屏支持左上角悬浮胶囊与左侧常驻毛玻璃侧边栏无缝切换；2. 基于原生 RenderNode + RenderEffect 实现 120Hz 实时渐进毛玻璃沉浸式顶栏与胶囊材质（零第三方依赖）；3. 新增配置回撤检测：修改开关后若改回当前生效状态将自动撤销“待重启系统界面”提醒；4. 导航与状态栏生效数据分栏独立展示，内置 6 套 Fluent 2 主题配色与完整运行环境自检面板。"
+  "versionCode": 16,
+  "versionName": "1.6",
+  "tag": "v1.6",
+  "releaseUrl": "https://github.com/Lcmagi/FoldNav/releases/tag/v1.6",
+  "apkUrl": "https://github.com/Lcmagi/FoldNav/releases/download/v1.6/FoldNav-v1.6.apk",
+  "mirrorUrl": "https://hk.gh-proxy.com/https://github.com/Lcmagi/FoldNav/releases/download/v1.6/FoldNav-v1.6.apk",
+  "notes": "1. 新增双屏显示缩放（DPI）4 档预设（440 / 416 / 400 / 384 dpi），调用系统原生 wm density 同步内外屏并即时生效，配套独立的「通知栏原厂宽度补偿」开关；2. 系统旋转建议与隐藏手势横条支持免重启系统界面热切换；3. 优化内置 KernelSU 状态栏模块挂载目录至系统资源缓存路径并改为软重启前原子切换，改善部分应用（如大疆系）闪退并避免切换档位时触发安全模式，老用户升级后可一键更新；4. 高级微调滑块收紧至安全区间，位置上限动态联动并补充竖横差值预警；5. 设置页新增按需抓取的诊断日志查看与文件导出功能（无后台常驻监听），并全面补齐各功能持久化与免 Root 还原提醒。"
 }

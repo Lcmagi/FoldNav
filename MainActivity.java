@@ -3,10 +3,16 @@ package local.foldnav;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -76,13 +82,48 @@ public final class MainActivity extends Activity {
 
     // Calibrated linked portrait/landscape tiers for Xiaomi 18 Fold (41px icon strip, r=142px corners).
     private static final Tier[] TIERS = {
-            new Tier("舒适", "Comfort", null, null, "观感舒展 · 跨向零重叠", "Airy spacing · Zero overlap", 110, 92, 42, 34),
+            new Tier("舒适", "Comfort", null, null, "观感舒展 · 旋转不易重叠", "Airy spacing · Clean rotation", 110, 92, 42, 34),
             new Tier("紧凑", "Compact", "推荐", "Rec", "呼吸感与空间最平衡", "Best space & balance", 96, 76, 28, 24),
             new Tier("超紧凑", "Tight", null, null, "更高屏占比 · 紧贴内容", "More content · Tight fit", 88, 66, 24, 16),
             new Tier("极致", "Extreme", null, null, "极限压缩 · 偶需切向重开", "Maximum space · Minimal gap", 80, 56, 18, 10)
     };
     private static final int DEFAULT_TIER_INDEX = 1; // Compact (96 / 76)
     private static final int[] OUTER_PRESETS = {88, 76, 64};
+    // Safe UI slider bounds for Advanced Tuning (still covers all 4 tiers + DPI compensation margin).
+    private static final int ADV_MIN_PORT = 76;
+    private static final int ADV_MAX_PORT = 120;
+    private static final int ADV_MIN_LAND = 54;
+    private static final int ADV_MAX_LAND = 100;
+
+    private static final class DpiTier {
+        final int dpi;
+        final String nameZh, nameEn;
+        final String tagZh, tagEn;
+        final String metricZh, metricEn;
+        final String descZh, descEn;
+
+        DpiTier(int dpi, String nameZh, String nameEn, String tagZh, String tagEn,
+                String metricZh, String metricEn, String descZh, String descEn) {
+            this.dpi = dpi;
+            this.nameZh = nameZh;
+            this.nameEn = nameEn;
+            this.tagZh = tagZh;
+            this.tagEn = tagEn;
+            this.metricZh = metricZh;
+            this.metricEn = metricEn;
+            this.descZh = descZh;
+            this.descEn = descEn;
+        }
+    }
+
+    // Calibrated dual-screen DPI presets for Xiaomi 18 Fold (inner 381.9 ppi, outer 385.3 ppi, stock 440 dpi).
+    // All presets stay strictly inside safe breakpoints (inner sw 608-697dp < 720dp; outer sw 425-487dp < 550dp).
+    private static final DpiTier[] DPI_TIERS = {
+            new DpiTier(440, "原厂", "Stock", null, null, "440 dpi · 2.75×", "440 dpi · 2.75×", "默认原厂比例", "Factory default scale"),
+            new DpiTier(416, "微调", "Subtle", null, null, "416 dpi · 2.60×", "416 dpi · 2.60×", "视野 +12% · 轻度精致", "+12% area · Gentle refine"),
+            new DpiTier(400, "均衡", "Balanced", "推荐", "Rec", "400 dpi · 2.50×", "400 dpi · 2.50×", "视野 +21% · 锐利平衡", "+21% area · Crisp 2.5×"),
+            new DpiTier(384, "原比例", "Native", null, null, "384 dpi · 2.40×", "384 dpi · 2.40×", "视野 +31% · 贴合 382 ppi", "+31% area · 1:1 hardware PPI")
+    };
 
     private boolean dark;
     private boolean enMode;
@@ -225,15 +266,15 @@ public final class MainActivity extends Activity {
     private final ImageView[] sidebarIcons = new ImageView[3];
     private final TextView[] sidebarLabels = new TextView[3];
     private TextView chipRotState, chipBottom, chipPillState, chipScreen;
-    private TextView barChipTop, barChipInner, barChipOuter, barChipScreen;
+    private TextView barChipTop, barChipDpi, barChipInner, barChipOuter, barChipScreen;
     private TextView rotationHint, ksuDesc;
 
-    private LinearLayout ksuRow, tierSection, outerSection, outerPresetRow, advToggleRow, advPanel;
+    private LinearLayout ksuRow, tierSection, outerSection, outerPresetRow, dpiSection, notifCompRow, advToggleRow, advPanel;
     private LinearLayout rotationSection, rotationScopeTrack, hideRow, clearRow;
     private LinearLayout updateBanner, envBanner;
     private TextView updateBannerText, envBannerText;
     private TextView envValSysUi, envValFw, envValKsu, envValPill, envValScreen;
-    private Switch masterSwitch, rotationSwitch, hideSwitch, clearSwitch, ksuSwitch, outerSwitch;
+    private Switch masterSwitch, rotationSwitch, hideSwitch, clearSwitch, ksuSwitch, outerSwitch, notifCompSwitch;
     private TextView tierSummaryHint, outerDesc, advToggleLabel, advCustomBadge, advChevron;
 
     private final LinearLayout[] tabSlots = new LinearLayout[3];
@@ -253,6 +294,9 @@ public final class MainActivity extends Activity {
     private boolean rootGrantedState;
     private boolean ksuAvailableState;
     private boolean legacyModuleInstalled;
+    private boolean legacyMountPathDetected;
+    private boolean legacyMountDialogShown;
+    private boolean legacyMountUpgradeStaged;
     private UpdateChecker.CheckResult pendingUpdateResult;
 
     private final LinearLayout[] tierCards = new LinearLayout[TIERS.length];
@@ -261,8 +305,14 @@ public final class MainActivity extends Activity {
     private final TextView[] tierMetrics = new TextView[TIERS.length];
     private final TextView[] tierDescs = new TextView[TIERS.length];
     private final TextView[] outerPresetViews = new TextView[OUTER_PRESETS.length];
+    private final LinearLayout[] dpiCards = new LinearLayout[DPI_TIERS.length];
+    private final TextView[] dpiTitles = new TextView[DPI_TIERS.length];
+    private final TextView[] dpiTags = new TextView[DPI_TIERS.length];
+    private final TextView[] dpiMetrics = new TextView[DPI_TIERS.length];
+    private final TextView[] dpiDescs = new TextView[DPI_TIERS.length];
+    private TextView dpiSummaryHint;
 
-    private TextView portHBadge, landHBadge, portPadBadge, landPadBadge;
+    private TextView portHBadge, landHBadge, portPadBadge, landPadBadge, advTip;
     private SeekBar portHSlider, landHSlider, portPadSlider, landPadSlider;
 
     private final TextView[] scopeViews = new TextView[2];
@@ -270,6 +320,9 @@ public final class MainActivity extends Activity {
     private ImageButton powerBtn;
     private PopupWindow powerPopup;
     private Dialog activeDialog;
+    private static final int REQ_EXPORT_LOG = 1001;
+    private String pendingExportLogContent;
+    private boolean collectingLog;
     private TextView settingsUpdateBadge, settingsUpdateSub;
     private boolean checkingUpdate;
 
@@ -432,9 +485,30 @@ public final class MainActivity extends Activity {
         return line;
     }
 
+    private void applyFluentShadow(View view, float cornerRadiusDp, boolean pillShape, boolean floatingChrome) {
+        final float radiusPx = dp(cornerRadiusDp);
+        view.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View v, android.graphics.Outline outline) {
+                int w = v.getWidth(), h = v.getHeight();
+                if (w <= 0 || h <= 0) return;
+                float r = pillShape ? (Math.min(w, h) / 2f) : radiusPx;
+                outline.setRoundRect(0, 0, w, h, r);
+            }
+        });
+        if (floatingChrome) {
+            view.setElevation(dp(dark ? 16 : 13));
+            view.setOutlineAmbientShadowColor(dark ? 0x99000000 : 0x331a2742);
+            view.setOutlineSpotShadowColor(dark ? 0xd9000000 : 0x521a2742);
+        } else {
+            view.setElevation(dp(dark ? 10 : 7));
+            view.setOutlineAmbientShadowColor(dark ? 0x80000000 : 0x261a2742);
+            view.setOutlineSpotShadowColor(dark ? 0xbf000000 : 0x3d1a2742);
+        }
+    }
+
     private Drawable fluentCardBg(int fill, float radiusDp) {
         final float r = dp(radiusDp);
-        final float strokePx = Math.max(1f, dp(0.75f));
+        final float strokePx = Math.max(1f, dp(dark ? 0.75f : 0.5f));
         final boolean isDark = dark;
         final int lightStroke = cardStroke;
         return new Drawable() {
@@ -461,6 +535,10 @@ public final class MainActivity extends Activity {
                 }
                 canvas.drawRoundRect(rect, r, r, rimPaint);
             }
+            @Override public void getOutline(android.graphics.Outline outline) {
+                android.graphics.Rect b = getBounds();
+                if (!b.isEmpty()) outline.setRoundRect(b, r);
+            }
             @Override public void setAlpha(int alpha) {}
             @Override public void setColorFilter(ColorFilter cf) {}
             @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
@@ -471,7 +549,7 @@ public final class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackground(fluentCardBg(cardBg, 24));
-        box.setElevation(dp(dark ? 6 : 2));
+        applyFluentShadow(box, 24, false, false);
         box.setPadding(0, dp(8), 0, dp(10));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(14);
@@ -540,7 +618,40 @@ public final class MainActivity extends Activity {
         return btn;
     }
 
-    private void showFeatureConfirmDialog(String title, String message, String confirmText,
+    private static final String ADB_RESET_DPI_CMD = "adb shell wm density reset -d 1 && adb shell wm density reset -d 0";
+
+    private SpannableStringBuilder richText() {
+        return new SpannableStringBuilder();
+    }
+
+    private SpannableStringBuilder addNormal(SpannableStringBuilder sb, String s) {
+        sb.append(s);
+        return sb;
+    }
+
+    private SpannableStringBuilder addBold(SpannableStringBuilder sb, String s, int color) {
+        int start = sb.length();
+        sb.append(s);
+        int end = sb.length();
+        sb.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (color != 0) {
+            sb.setSpan(new ForegroundColorSpan(color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
+    }
+
+    private void copyToClipboard(String label, String textVal, String toastMsg) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText(label, textVal));
+                Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void showFeatureConfirmDialog(String title, CharSequence message, String confirmText,
                                           boolean danger, Runnable onConfirm, Runnable onCancel) {
         if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
         Dialog dialog = new Dialog(this);
@@ -554,7 +665,11 @@ public final class MainActivity extends Activity {
         box.setPadding(dp(24), dp(22), dp(24), dp(20));
 
         box.addView(text(title, 18f, danger ? dangerInk : ink, true));
-        TextView body = text(message, 13.5f, secondary, false);
+        TextView body = new TextView(this);
+        body.setText(message);
+        body.setTextColor(secondary);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        body.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         body.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
         blp.topMargin = dp(10);
@@ -629,7 +744,7 @@ public final class MainActivity extends Activity {
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView t = text(tr("启用 FoldNav", "Enable FoldNav"), 15.5f, ink, true);
         TextView d = text(tr("模块总开关 · 关闭时一并停用全部功能与高度模块",
-                "Master switch · Turning off disables all features & RRO"), 12.5f, secondary, false);
+                "Master switch · Disables all features & RRO when off"), 12.5f, secondary, false);
         d.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
         dlp.topMargin = dp(2);
@@ -641,14 +756,21 @@ public final class MainActivity extends Activity {
             if (suppressEvents) return;
             if (checked) {
                 if (!prefs.getBoolean("hint_master_shown", false)) {
+                    SpannableStringBuilder mMsg = richText();
+                    addNormal(mMsg, tr(
+                            "1. 请先在 LSPosed 中勾选「系统界面（com.android.systemui）」与「系统框架（android）」；\n"
+                          + "2. 所有子功能默认关闭，请按需逐项开启；\n3. ",
+                            "1. Enable SystemUI and System Framework (android) in LSPosed.\n"
+                          + "2. All features default to OFF; enable only what you need.\n3. "));
+                    addBold(mMsg, tr(
+                            "卸载本应用前请先关闭总开关或执行「设置 → 一键还原原厂」",
+                            "Turn off the master switch or run Settings → One-Tap Restore before uninstalling"), dangerInk);
+                    addNormal(mMsg, tr(
+                            "（永久 Root 下的 KernelSU 模块及系统原生 DPI 不会随卸载自动清理）。",
+                            " (KernelSU RRO on permanent root and native DPI persist after uninstall)."));
                     showFeatureConfirmDialog(
                             tr("开启 FoldNav", "Enable FoldNav"),
-                            tr("1. 请先在 LSPosed 中勾选「系统界面（com.android.systemui）」与「系统框架（android）」；\n"
-                               + "2. 所有子功能默认关闭，请按需逐项开启；\n"
-                               + "3. 以后关闭此总开关会自动停用全部功能并卸载 KernelSU 全局高度模块，卸载本应用前建议先关闭总开关。",
-                               "1. Enable SystemUI and System Framework (android) in LSPosed.\n"
-                               + "2. All features default to OFF; enable only what you need.\n"
-                               + "3. Turning off this master switch also uninstalls the KernelSU RRO module cleanly."),
+                            mMsg,
                             tr("知道了，开启", "Enable"), false,
                             () -> {
                                 save(prefs.edit().putBoolean("hint_master_shown", true).putBoolean("enabled", true));
@@ -669,10 +791,16 @@ public final class MainActivity extends Activity {
                 boolean hasKsu = isKsuDesired() || ksuModuleInstalled
                         || activePortRro > 0 || activeLandRro > 0 || activeOuterRro > 0;
                 if (hasKsu) {
+                    SpannableStringBuilder offMsg = richText();
+                    addNormal(offMsg, tr(
+                            "关闭总开关将同时卸载已部署的 KernelSU 全局状态栏高度模块、恢复内外屏原厂 DPI（440），并停用旋转建议、手势导航与状态栏布局调整。\n\n",
+                            "Turning off the master switch will uninstall the KernelSU global status bar RRO module, reset dual-screen DPI to stock (440), and disable all hooks.\n\n"));
+                    addBold(offMsg, tr(
+                            "软重启 Android 后生效（若已暂失 Root 权限，重新获取 Root 后再点「原厂 440」，或用无 Root 方式还原 DPI 即可）。",
+                            "Soft reboot Android to apply (if Root is unavailable, re-acquire Root or reset DPI without Root)."), amberAccent);
                     showFeatureConfirmDialog(
                             tr("关闭 FoldNav 全部功能", "Disable All FoldNav Features"),
-                            tr("关闭总开关将同时卸载已部署的 KernelSU 全局状态栏高度模块，并停用旋转建议、手势导航与状态栏布局调整。\n\n软重启 Android 后将完全恢复系统原厂状态。",
-                               "Turning off the master switch will also uninstall the KernelSU global status bar RRO module and disable all hooks.\n\nSoft reboot Android to fully restore stock."),
+                            offMsg,
                             tr("确认全部关闭", "Disable All"), true,
                             () -> disableAllAndUninstallKsu(),
                             () -> {
@@ -681,9 +809,27 @@ public final class MainActivity extends Activity {
                                 suppressEvents = false;
                             });
                 } else {
-                    save(prefs.edit().putBoolean("enabled", false));
+                    boolean needDpiReset = getActiveDpi() != 440;
+                    SharedPreferences.Editor offEd = prefs.edit().putBoolean("enabled", false);
+                    if (needDpiReset) offEd.putInt("dpiPreset", 440).putInt("lastTab", currentTab);
+                    save(offEd);
                     syncControlsFromState();
                     if (rootLayout != null) rootLayout.requestApplyInsets();
+                    if (needDpiReset) {
+                        new Thread(() -> {
+                            KsuModuleManager.Result dpiRes = KsuModuleManager.applyNativeDpi(440);
+                            runOnUiThread(() -> {
+                                if (isFinishing() || isDestroyed()) return;
+                                if (!dpiRes.ok) {
+                                    Toast.makeText(this, tr(
+                                            "总开关已关闭，但无 Root 权限无法自动还原 DPI，请在「显示」页复制无 Root 还原命令",
+                                            "Master switch disabled, but Root is required to auto-reset DPI; use the root-free ADB command in Display"),
+                                            Toast.LENGTH_LONG).show();
+                                }
+                                refresh();
+                            });
+                        }).start();
+                    }
                 }
             }
         });
@@ -773,14 +919,18 @@ public final class MainActivity extends Activity {
                 return;
             }
             if (checked && !prefs.getBoolean("hint_ksu_shown", false)) {
+                SpannableStringBuilder kMsg = richText();
+                addNormal(kMsg, tr(
+                        "1. 将通过 Root 部署内置 KernelSU 静态 RRO 模块，需软重启 Android 后对所有应用生效；\n"
+                      + "2. 不修改实体系统分区，临时 Root 设备硬重启后 RRO 会自动恢复原厂；\n3. ",
+                        "1. Deploys bundled KernelSU static RROs via Root; soft reboot Android to apply globally.\n"
+                      + "2. Never writes system partitions; temporary root devices revert RRO to stock on hard reboot.\n3. "));
+                addBold(kMsg, tr(
+                        "永久 Root 设备卸载 FoldNav 前务必先关闭本开关或执行一键还原；临时 Root 建议一次选好档位再软重启，避免短时间反复软重启。",
+                        "Permanent root users must turn this off or run One-Tap Restore before uninstalling; avoid rapid repeated soft reboots on temp root."), dangerInk);
                 showFeatureConfirmDialog(
                         tr("启用全局状态栏高度模块", "Enable Global Status Bar RRO"),
-                        tr("1. 将通过 Root 部署内置 KernelSU 静态 RRO 模块，需软重启 Android 后对所有应用生效；\n"
-                           + "2. 不修改实体系统分区，临时 Root 硬重启后自动无残留恢复原厂；\n"
-                           + "3. 卸载 FoldNav 前请先关闭总开关或本开关以清理模块。",
-                           "1. Deploys bundled KernelSU static RROs via Root; soft reboot Android to apply globally.\n"
-                           + "2. Never writes system partitions; temporary root hard reboot cleanly restores stock.\n"
-                           + "3. Turn off the master switch or this toggle before uninstalling FoldNav."),
+                        kMsg,
                         tr("知道了，部署", "Deploy"), false,
                         () -> {
                             prefs.edit().putBoolean("hint_ksu_shown", true).apply();
@@ -927,10 +1077,16 @@ public final class MainActivity extends Activity {
                 return;
             }
             if (checked && !prefs.getBoolean("hint_outer_shown", false)) {
+                SpannableStringBuilder oMsg = richText();
+                addNormal(oMsg, tr(
+                        "采用借位模式收回外屏应用额头留白（默认 76 px，收回 50 px），同时保持状态栏文字与居中挖孔、超级岛齐平。\n\n",
+                        "Uses borrow mode to reclaim cover-screen app forehead space (76 px default, -50 px) while keeping status text & Super Island aligned to the center camera.\n\n"));
+                addBold(oMsg, tr(
+                        "注意：极少数顶栏极窄的应用可能贴近挖孔下沿，且需软重启 Android 后生效；随时可切回「88 px 稳妥」或关闭并软重启还原。",
+                        "Note: A few apps with very slim headers may sit close to the camera cutout; requires soft reboot. Switch to 88 px Safe or disable anytime."), dangerInk);
                 showFeatureConfirmDialog(
                         tr("启用外屏借位收窄（实验）", "Enable Cover Borrow Mode (Beta)"),
-                        tr("采用借位模式收回外屏应用额头留白（默认 76 px，收回 50 px），同时保持状态栏文字与居中挖孔、超级岛齐平。\n\n极少数顶栏极窄的应用可能贴近挖孔下沿，随时可切回「88 px 稳妥」或关闭并软重启还原。",
-                           "Uses borrow mode to reclaim cover-screen app forehead space (76 px default, -50 px) while keeping status text & Super Island aligned to the center camera.\n\nYou can switch to 88 px Safe or disable anytime."),
+                        oMsg,
                         tr("知道了，开启", "Enable"), false,
                         () -> {
                             int outerH = getSelectedOuterHeight();
@@ -991,6 +1147,255 @@ public final class MainActivity extends Activity {
         parent.addView(outerSection, -1, -2);
     }
 
+    private void addDpiSection(LinearLayout parent) {
+        dpiSection = new LinearLayout(this);
+        dpiSection.setOrientation(LinearLayout.VERTICAL);
+        dpiSection.setPadding(dp(20), dp(14), dp(20), dp(14));
+
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        headerRow.addView(text(tr("双屏显示缩放（DPI）", "Dual-Screen Display Scale (DPI)"), 15.5f, ink, true),
+                new LinearLayout.LayoutParams(0, -2, 1f));
+        headerRow.addView(chip(tr("系统原生", "Native"), accentContainer, accent),
+                new LinearLayout.LayoutParams(-2, -2));
+        dpiSection.addView(headerRow, -1, -2);
+
+        TextView sub = text(tr(
+                "内外屏 4 档原生缩放（wm density），同步双屏且即时生效",
+                "4 calibrated presets via native wm density · Syncs both screens instantly"),
+                12f, secondary, false);
+        sub.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.topMargin = dp(4);
+        slp.bottomMargin = dp(10);
+        dpiSection.addView(sub, slp);
+
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            if (r > 0) rlp.topMargin = dp(8);
+            for (int c = 0; c < 2; c++) {
+                final int idx = r * 2 + c;
+                DpiTier dt = DPI_TIERS[idx];
+                LinearLayout tile = new LinearLayout(this);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setPadding(dp(14), dp(12), dp(14), dp(12));
+                tile.setClickable(true);
+                tile.setFocusable(true);
+                tile.setOnClickListener(v -> selectDpiTier(idx));
+
+                LinearLayout top = new LinearLayout(this);
+                top.setOrientation(LinearLayout.HORIZONTAL);
+                top.setGravity(Gravity.CENTER_VERTICAL);
+                TextView title = text(enMode ? dt.nameEn : dt.nameZh, 15f, ink, true);
+                top.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+                if (dt.tagZh != null) {
+                    TextView tag = chip(enMode ? dt.tagEn : dt.tagZh, accentContainer, accent);
+                    dpiTags[idx] = tag;
+                    top.addView(tag, new LinearLayout.LayoutParams(-2, -2));
+                }
+                tile.addView(top, -1, -2);
+
+                TextView metric = text(enMode ? dt.metricEn : dt.metricZh, 12.5f, secondary, true);
+                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-1, -2);
+                mlp.topMargin = dp(4);
+                tile.addView(metric, mlp);
+
+                TextView desc = text(enMode ? dt.descEn : dt.descZh, 11.5f, muted, false);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+                dlp.topMargin = dp(2);
+                tile.addView(desc, dlp);
+
+                dpiCards[idx] = tile;
+                dpiTitles[idx] = title;
+                dpiMetrics[idx] = metric;
+                dpiDescs[idx] = desc;
+
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
+                if (c == 0) tlp.rightMargin = dp(8);
+                row.addView(tile, tlp);
+            }
+            dpiSection.addView(row, rlp);
+        }
+
+        dpiSummaryHint = text("", 12f, secondary, false);
+        dpiSummaryHint.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+        hlp.topMargin = dp(10);
+        dpiSection.addView(dpiSummaryHint, hlp);
+
+        parent.addView(dpiSection, -1, -2);
+
+        // Calm amber persistence note & recovery box (kept outside dpiSection so it never dims when Master Switch is OFF)
+        LinearLayout dpiWarnBox = new LinearLayout(this);
+        dpiWarnBox.setOrientation(LinearLayout.VERTICAL);
+        dpiWarnBox.setBackground(roundRect(amberContainer, 14, amberStroke, 1f));
+        dpiWarnBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+        SpannableStringBuilder warnSb = richText();
+        addBold(warnSb, tr(
+                "提示：DPI 会随系统保存，意外重启或直接卸载不会自动恢复。\n",
+                "Note: Native DPI persists across unexpected reboots or uninstall.\n"), amberAccent);
+        addNormal(warnSb, tr(
+                "随时回本应用点「原厂 440」即可还原（临时 Root 重新获取后同样可用）；免 Root 可在开发者选项「最小宽度」改回外 425 / 内 608，或用下方 ADB 命令清除。",
+                "Tap Stock 440 anytime (including after re-acquiring temp Root). Without Root, set Developer Options → Smallest width to 425 / 608, or use ADB below."));
+        TextView warnTv = new TextView(this);
+        warnTv.setText(warnSb);
+        warnTv.setTextColor(secondary);
+        warnTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        warnTv.setLineSpacing(dp(2), 1f);
+        dpiWarnBox.addView(warnTv, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout warnActRow = new LinearLayout(this);
+        warnActRow.setOrientation(LinearLayout.HORIZONTAL);
+        warnActRow.setGravity(Gravity.END);
+        LinearLayout.LayoutParams walp = new LinearLayout.LayoutParams(-1, -2);
+        walp.topMargin = dp(8);
+        TextView copyCmdBtn = chip(tr("复制 ADB 还原命令", "Copy ADB Reset"),
+                cardBg, amberAccent);
+        copyCmdBtn.setClickable(true);
+        copyCmdBtn.setFocusable(true);
+        copyCmdBtn.setOnClickListener(v -> copyToClipboard(
+                "FoldNav DPI Reset", ADB_RESET_DPI_CMD,
+                tr("已复制 ADB 还原命令", "Copied ADB reset command")));
+        warnActRow.addView(copyCmdBtn, new LinearLayout.LayoutParams(-2, -2));
+        dpiWarnBox.addView(warnActRow, walp);
+
+        LinearLayout.LayoutParams wblp = new LinearLayout.LayoutParams(-1, -2);
+        wblp.setMargins(dp(20), 0, dp(20), dp(14));
+        parent.addView(dpiWarnBox, wblp);
+        parent.addView(makeDivider());
+
+        // Dedicated opt-in toggle for Notification Shade width compensation (no Control Center hook)
+        notifCompRow = new LinearLayout(this);
+        notifCompRow.setOrientation(LinearLayout.HORIZONTAL);
+        notifCompRow.setGravity(Gravity.CENTER_VERTICAL);
+        notifCompRow.setPadding(dp(20), dp(14), dp(18), dp(14));
+        notifCompRow.setClickable(true);
+        notifCompRow.setFocusable(true);
+        notifCompRow.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor), null, roundRect(0xffffffff, 16, 0, 0)));
+
+        LinearLayout ncTexts = new LinearLayout(this);
+        ncTexts.setOrientation(LinearLayout.VERTICAL);
+        ncTexts.addView(text(tr("通知栏原厂宽度补偿", "Restore Shade Width on Lower DPI"), 15f, ink, true));
+        TextView ncSub = text(tr(
+                "降 DPI 后将内外屏通知中心补回原厂宽（外屏最明显，不影响控制中心 · 需重启系统界面）",
+                "Restores stock shade width on both screens (most noticeable on cover; Control Center untouched · Restart SystemUI)"),
+                12f, secondary, false);
+        ncSub.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams ncsLp = new LinearLayout.LayoutParams(-1, -2);
+        ncsLp.topMargin = dp(2);
+        ncTexts.addView(ncSub, ncsLp);
+
+        notifCompSwitch = modernSwitch(prefs.getBoolean("notifWidthComp", false));
+        notifCompSwitch.setOnCheckedChangeListener((view, checked) -> {
+            if (suppressEvents) return;
+            if (!isMasterEnabled()) {
+                suppressEvents = true;
+                notifCompSwitch.setChecked(false);
+                suppressEvents = false;
+                return;
+            }
+            if (checked && !prefs.getBoolean("hint_notif_comp_shown", false)) {
+                SpannableStringBuilder ncMsg = richText();
+                addNormal(ncMsg, tr(
+                        "1. 仅在当前 DPI 低于 440 时生效，将内外屏通知中心与锁屏通知宽度补回原厂像素宽（外屏 1093 px 观感改善最明显，内屏同步补偿；控制中心不做修改）；\n"
+                      + "2. 属于 SystemUI 内存资源补偿，不写系统文件，关闭开关或硬重启后不残留；\n3. ",
+                        "1. Active only when DPI < 440; restores Notification Shade & lockscreen width on both screens to stock pixels (most noticeable on cover; Control Center untouched).\n"
+                      + "2. Pure SystemUI hook, no persistent files.\n3. "));
+                addBold(ncMsg, tr(
+                        "如同时使用其他修改通知栏宽度的模块，建议关闭本项以免宽度叠加冲突；修改后需重启一次系统界面生效。",
+                        "Disable if another module already modifies shade width. Restart SystemUI to apply."), dangerInk);
+                showFeatureConfirmDialog(
+                        tr("开启通知栏原厂宽度补偿", "Enable Shade Width Compensation"),
+                        ncMsg,
+                        tr("知道了，开启", "Enable"), false,
+                        () -> save(prefs.edit().putBoolean("hint_notif_comp_shown", true).putBoolean("notifWidthComp", true)),
+                        () -> {
+                            suppressEvents = true;
+                            notifCompSwitch.setChecked(false);
+                            suppressEvents = false;
+                        });
+                return;
+            }
+            save(prefs.edit().putBoolean("notifWidthComp", checked));
+        });
+        notifCompRow.setOnClickListener(v -> {
+            if (isMasterEnabled() && notifCompSwitch.isEnabled()) notifCompSwitch.toggle();
+        });
+        LinearLayout.LayoutParams ncTlp = new LinearLayout.LayoutParams(0, -2, 1f);
+        ncTlp.rightMargin = dp(14);
+        notifCompRow.addView(ncTexts, ncTlp);
+        notifCompRow.addView(notifCompSwitch, new LinearLayout.LayoutParams(-2, -2));
+        parent.addView(notifCompRow, -1, -2);
+    }
+
+    private int getActiveDpi() {
+        int d = getResources().getConfiguration().densityDpi;
+        return d > 0 ? d : getResources().getDisplayMetrics().densityDpi;
+    }
+
+    private String dpiDisplayName(int dpi) {
+        for (DpiTier t : DPI_TIERS) {
+            if (t.dpi == dpi) return enMode ? t.nameEn : (t.nameZh + " " + dpi);
+        }
+        return dpi + " dpi";
+    }
+
+    private void selectDpiTier(int index) {
+        if (ksuBusy || !isMasterEnabled() || index < 0 || index >= DPI_TIERS.length) return;
+        int target = DPI_TIERS[index].dpi;
+        if (target == getActiveDpi()) return;
+        if (target != 440 && !prefs.getBoolean("hint_dpi_shown", false)) {
+            SpannableStringBuilder dMsg = richText();
+            addNormal(dMsg, tr(
+                    "将调用系统原生 wm density 同步设置内屏与外屏为 " + target + " dpi，即时生效、无需软重启。\n\n",
+                    "Uses native Android wm density to sync both displays to " + target + " dpi immediately.\n\n"));
+            addBold(dMsg, tr(
+                    "温馨提示：原生 DPI 会随系统保存，意外硬重启或未还原就卸载时不会自动切回 440。\n\n",
+                    "Note: Native DPI persists across unexpected hard reboots or uninstalling before reset.\n\n"), amberAccent);
+            addNormal(dMsg, tr(
+                    "· 随时可在应用内点「原厂 440」一键还原（临时 Root 意外重启后重新获取 Root 同样可用）；\n"
+                  + "· 免 Root 也可在「开发者选项 → 最小宽度」改回外屏 425 / 内屏 608，或用 ADB 执行：",
+                    "· Tap Stock 440 anytime (or after re-acquiring temp Root) to reset.\n"
+                  + "· Without Root, set Developer Options → Smallest width to Cover 425 / Inner 608, or run: "));
+            addBold(dMsg, ADB_RESET_DPI_CMD, ink);
+            addNormal(dMsg, tr(
+                    "\n· 降 DPI 后如觉得外屏通知中心偏窄，可按需开启下方「通知栏原厂宽度补偿」。",
+                    "\n· Enable 'Restore Shade Width' below if Notification Shade looks narrow."));
+            showFeatureConfirmDialog(
+                    tr("切换双屏显示缩放（DPI）", "Change Dual-Screen Display Scale"),
+                    dMsg,
+                    tr("已知晓，切换", "Apply"), false,
+                    () -> applyDpiSelection(target, true),
+                    null);
+            return;
+        }
+        applyDpiSelection(target, false);
+    }
+
+    private void applyDpiSelection(int target, boolean markHint) {
+        if (ksuBusy) return;
+        ksuBusy = true;
+        SharedPreferences.Editor ed = prefs.edit().putInt("dpiPreset", target).putInt("lastTab", currentTab);
+        if (markHint) ed.putBoolean("hint_dpi_shown", true);
+        ed.apply();
+        refresh();
+        new Thread(() -> {
+            KsuModuleManager.Result res = KsuModuleManager.applyNativeDpi(target);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                ksuBusy = false;
+                if (!res.ok) {
+                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                }
+                refresh();
+            });
+        }).start();
+    }
+
     private void selectOuterHeight(int targetOuter) {
         if (ksuBusy || !isKsuDesired() || !getSelectedOuterEnabled()) return;
         int prevOuter = getSelectedOuterHeight();
@@ -1034,47 +1439,58 @@ public final class MainActivity extends Activity {
         advPanel.setVisibility(View.GONE);
 
         portHBadge = chip("", accentContainer, accent);
-        int portSteps = (KsuModuleManager.MAX_PORT_HEIGHT - KsuModuleManager.MIN_PORT_HEIGHT) / KsuModuleManager.STEP;
-        portHSlider = addCompactSlider(advPanel, tr("竖屏状态栏高度", "Portrait Status Bar Height"), portHBadge, portSteps,
+        int portSteps = (ADV_MAX_PORT - ADV_MIN_PORT) / KsuModuleManager.STEP;
+        portHSlider = addCompactSlider(advPanel, tr("竖屏状态栏高度（76–120 px）", "Portrait Status Bar Height (76–120 px)"), portHBadge, portSteps,
                 (progress, user) -> {
-                    int val = KsuModuleManager.MIN_PORT_HEIGHT + progress * KsuModuleManager.STEP;
+                    int val = ADV_MIN_PORT + progress * KsuModuleManager.STEP;
                     if (user) {
                         int maxPad = Math.max(0, Math.max(val, KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
                         int curPad = Math.min(maxPad, getSelectedPortPad());
+                        if (portPadSlider != null) {
+                            suppressEvents = true;
+                            portPadSlider.setMax(maxPad);
+                            portPadSlider.setProgress(curPad);
+                            suppressEvents = false;
+                        }
                         save(prefs.edit().putInt("height", val).putInt("portPad", curPad));
                     }
                 },
                 this::syncKsuIfNeeded);
 
         landHBadge = chip("", accentContainer, accent);
-        int landSteps = (KsuModuleManager.MAX_LAND_HEIGHT - KsuModuleManager.MIN_LAND_HEIGHT) / KsuModuleManager.STEP;
-        landHSlider = addCompactSlider(advPanel, tr("横屏状态栏高度", "Landscape Status Bar Height"), landHBadge, landSteps,
+        int landSteps = (ADV_MAX_LAND - ADV_MIN_LAND) / KsuModuleManager.STEP;
+        landHSlider = addCompactSlider(advPanel, tr("横屏状态栏高度（54–100 px）", "Landscape Status Bar Height (54–100 px)"), landHBadge, landSteps,
                 (progress, user) -> {
-                    int val = KsuModuleManager.MIN_LAND_HEIGHT + progress * KsuModuleManager.STEP;
+                    int val = ADV_MIN_LAND + progress * KsuModuleManager.STEP;
                     if (user) {
                         int maxPad = Math.max(0, Math.max(val, KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
                         int curPad = Math.min(maxPad, getSelectedLandPad());
+                        if (landPadSlider != null) {
+                            suppressEvents = true;
+                            landPadSlider.setMax(maxPad);
+                            landPadSlider.setProgress(curPad);
+                            suppressEvents = false;
+                        }
                         save(prefs.edit().putInt("landHeight", val).putInt("landPad", curPad));
                     }
                 },
                 this::syncKsuIfNeeded);
 
         portPadBadge = chip("", pillBg, ink);
-        portPadSlider = addCompactSlider(advPanel, tr("竖屏时间/图标上下位置（越大越靠下）", "Portrait Icon Vertical Offset (Higher = Lower)"), portPadBadge, 52,
+        portPadSlider = addCompactSlider(advPanel, tr("竖屏时间/图标上下位置（越大越靠下）", "Portrait Icon Vertical Offset (Higher = Lower)"), portPadBadge,
+                Math.max(0, getSelectedPortHeight() - 44),
                 (progress, user) -> {
                     if (user) save(prefs.edit().putInt("portPad", progress).putInt("paddingDelta", progress - 58));
                 }, null);
 
         landPadBadge = chip("", pillBg, ink);
-        landPadSlider = addCompactSlider(advPanel, tr("横屏时间/图标上下位置（越大越靠下）", "Landscape Icon Vertical Offset (Higher = Lower)"), landPadBadge, 40,
+        landPadSlider = addCompactSlider(advPanel, tr("横屏时间/图标上下位置（越大越靠下）", "Landscape Icon Vertical Offset (Higher = Lower)"), landPadBadge,
+                Math.max(0, getSelectedLandHeight() - 44),
                 (progress, user) -> {
                     if (user) save(prefs.edit().putInt("landPad", progress));
                 }, null);
 
-        TextView advTip = text(tr(
-                "提示：竖屏与横屏高度差建议控制在 24 px 内，可避免淘宝等缓存高度的应用在旋转后出现文字重叠。",
-                "Tip: Keep portrait and landscape height difference within 24 px to prevent text overlap in apps that cache height across rotation."),
-                11.5f, muted, false);
+        advTip = text("", 11.5f, muted, false);
         advTip.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
         tlp.topMargin = dp(8);
@@ -1199,14 +1615,19 @@ public final class MainActivity extends Activity {
                 return;
             }
             if (checked && !prefs.getBoolean("hint_rotation_shown", false)) {
+                SpannableStringBuilder rMsg = richText();
+                addNormal(rMsg, tr("1. ", "1. "));
+                addBold(rMsg, tr(
+                        "必须先关闭系统自带的「隐藏手势提示线」（系统设置 → 桌面 → 系统导航方式），否则系统不会触发旋转建议；\n",
+                        "You MUST keep system 'Hide full screen indicator' OFF in System Navigation settings, otherwise HyperOS won't show rotation suggestions.\n"), dangerInk);
+                addNormal(rMsg, tr(
+                        "2. 如需无小白条且无底部留白，请同步开启下方「隐藏手势横条」与「移除底部导航栏占位」；\n"
+                      + "3. 首次启用需在 LSPosed 勾选「系统框架（android）」并软重启一次。",
+                        "2. Enable 'Hide Gesture Pill' & 'Remove Bottom Nav Inset' below for a clean no-bar look.\n"
+                      + "3. Ensure System Framework (android) is checked in LSPosed."));
                 showFeatureConfirmDialog(
                         tr("旋转建议前置提醒", "Rotation Suggestion Prerequisite"),
-                        tr("1. 请前往「系统设置 → 桌面 → 系统导航方式」，关闭系统自带的「隐藏手势提示线」（保持系统侧小白条开启，否则系统不会触发旋转建议）；\n"
-                           + "2. 如需无小白条且无底部留白，请同步开启下方「隐藏手势横条」与「移除底部导航栏占位」；\n"
-                           + "3. 首次启用需在 LSPosed 勾选「系统框架」并软重启一次。",
-                           "1. Keep system 'Hide full screen indicator' OFF in System Navigation settings so HyperOS triggers rotation suggestions.\n"
-                           + "2. Enable 'Hide Gesture Pill' & 'Remove Bottom Nav Inset' below for a clean no-bar look.\n"
-                           + "3. Ensure System Framework (android) is checked in LSPosed."),
+                        rMsg,
                         tr("知道了，开启", "Enable"), false,
                         () -> {
                             int scope = getRotationScope();
@@ -1296,16 +1717,16 @@ public final class MainActivity extends Activity {
         if (rotationHint != null) {
             if (!rotOn) {
                 rotationHint.setText(tr(
-                        "独立开关 · 零数据库残留",
-                        "Standalone toggle · Zero DB residue"));
+                        "开启时勿用系统自带「隐藏手势提示线」，否则旋转建议失效",
+                        "Keep system 'Hide indicator' OFF or rotation suggestion stops working"));
             } else if (scope == 1) {
                 rotationHint.setText(tr(
-                        "仅内屏启用 · 合盖秒毁防切屏卡顿",
-                        "Inner only · Instant hide on fold"));
+                        "仅内屏启用 · 请关闭系统「隐藏手势提示线」，改用下方开关隐藏",
+                        "Inner only · Keep system 'Hide indicator' OFF; use toggles below"));
             } else {
                 rotationHint.setText(tr(
-                        "内外屏均允许弹出旋转建议",
-                        "Enabled on both displays"));
+                        "内外屏启用 · 请关闭系统「隐藏手势提示线」，改用下方开关隐藏",
+                        "Both screens · Keep system 'Hide indicator' OFF; use toggles below"));
             }
         }
     }
@@ -1392,13 +1813,15 @@ public final class MainActivity extends Activity {
     }
 
     private int getSelectedPortPad() {
-        int fallback = Math.max(0, Math.min(52, getSelectedPortHeight() - 68));
-        return Math.max(0, Math.min(52, prefs.getInt("portPad", fallback)));
+        int maxP = Math.max(0, Math.max(getSelectedPortHeight(), KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
+        int fallback = Math.max(0, Math.min(maxP, getSelectedPortHeight() - 68));
+        return Math.max(0, Math.min(maxP, prefs.getInt("portPad", fallback)));
     }
 
     private int getSelectedLandPad() {
-        int fallback = Math.max(0, Math.min(40, getSelectedLandHeight() - 52));
-        return Math.max(0, Math.min(40, prefs.getInt("landPad", fallback)));
+        int maxL = Math.max(0, Math.max(getSelectedLandHeight(), KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
+        int fallback = Math.max(0, Math.min(maxL, getSelectedLandHeight() - 52));
+        return Math.max(0, Math.min(maxL, prefs.getInt("landPad", fallback)));
     }
 
     private int getEffectiveActiveLandRro() {
@@ -1420,11 +1843,33 @@ public final class MainActivity extends Activity {
     private void disableAllAndUninstallKsu() {
         if (ksuBusy) return;
         ksuBusy = true;
+        final boolean needDpiReset = getActiveDpi() != 440;
         refresh();
         new Thread(() -> {
             KsuModuleManager.Result res = KsuModuleManager.apply(
                     this, false, getSelectedPortHeight(), getSelectedLandHeight(), false, getSelectedOuterHeight());
+            KsuModuleManager.Result dpiRes = null;
+            if (res.ok) {
+                prefs.edit()
+                        .putBoolean("enabled", false)
+                        .putBoolean("ksuEnabled", false)
+                        .putBoolean("experimentalLayout", false)
+                        .putBoolean("outerEnabled", false)
+                        .putBoolean("notifWidthComp", false)
+                        .putInt("dpiPreset", 440)
+                        .putInt("revision", prefs.getInt("revision", 0) + 1)
+                        .commit();
+                try {
+                    sendBroadcast(new Intent("local.foldnav.ACTION_RELOAD_SYSUI"));
+                } catch (Throwable ignored) {
+                }
+                if (needDpiReset) {
+                    dpiRes = KsuModuleManager.applyNativeDpi(440);
+                }
+            }
+            final KsuModuleManager.Result finalDpiRes = dpiRes;
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 ksuBusy = false;
                 if (res.ok) {
                     ksuModuleInstalled = false;
@@ -1432,14 +1877,17 @@ public final class MainActivity extends Activity {
                     ksuConfiguredLand = -1;
                     ksuConfiguredOuterEnabled = false;
                     ksuConfiguredOuter = -1;
-                    save(prefs.edit()
-                            .putBoolean("enabled", false)
-                            .putBoolean("ksuEnabled", false)
-                            .putBoolean("experimentalLayout", false)
-                            .putBoolean("outerEnabled", false));
                     syncControlsFromState();
-                    Toast.makeText(this, tr("已关闭全部功能并卸载 KernelSU 模块，请软重启彻底恢复原厂",
-                            "Disabled all features & uninstalled KernelSU module; soft reboot to restore stock"), Toast.LENGTH_LONG).show();
+                    refresh();
+                    if (finalDpiRes != null && !finalDpiRes.ok) {
+                        Toast.makeText(this, tr(
+                                "已关闭功能并卸载 KernelSU 模块，但 DPI 还原失败，请使用无 Root 还原命令",
+                                "Disabled features & uninstalled KSU module, but DPI reset failed; use root-free ADB reset"),
+                                Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(this, tr("已关闭全部功能、恢复原厂 DPI 并卸载 KernelSU 模块，软重启后生效",
+                                "Disabled all features, reset DPI & uninstalled KernelSU module; soft reboot to apply"), Toast.LENGTH_LONG).show();
+                    }
                 } else {
                     suppressEvents = true;
                     if (masterSwitch != null) masterSwitch.setChecked(true);
@@ -1452,6 +1900,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean needsSoftRebootForKsu() {
+        if (legacyMountUpgradeStaged) return true;
         if (isKsuDesired()) {
             boolean innerDiff = activePortRro != getSelectedPortHeight()
                     || getEffectiveActiveLandRro() != getSelectedLandHeight();
@@ -1495,6 +1944,10 @@ public final class MainActivity extends Activity {
                     ksuConfiguredLand = enable ? sl : -1;
                     ksuConfiguredOuterEnabled = enable && outerEnable;
                     ksuConfiguredOuter = (enable && outerEnable) ? so : -1;
+                    if (legacyMountPathDetected) {
+                        legacyMountPathDetected = false;
+                        if (enable) legacyMountUpgradeStaged = true;
+                    }
                     SharedPreferences.Editor ed = prefs.edit()
                             .putBoolean("ksuEnabled", enable)
                             .putInt("height", sp)
@@ -1554,6 +2007,7 @@ public final class MainActivity extends Activity {
                 rootGrantedState = st.rootGranted;
                 ksuAvailableState = st.ksuAvailable;
                 legacyModuleInstalled = st.legacyInstalled;
+                legacyMountPathDetected = st.rootGranted && st.installed && st.legacyMountPath && !legacyMountUpgradeStaged;
                 if (st.rootGranted) {
                     ksuModuleInstalled = st.installed;
                     ksuConfiguredPort = st.configuredPort;
@@ -1594,8 +2048,32 @@ public final class MainActivity extends Activity {
                 }
                 syncControlsFromState();
                 refresh();
+                maybePromptLegacyMountUpgrade();
             });
         }).start();
+    }
+
+    private void maybePromptLegacyMountUpgrade() {
+        if (!legacyMountPathDetected || legacyMountDialogShown || ksuBusy) return;
+        if (isFinishing() || isDestroyed()) return;
+        legacyMountDialogShown = true;
+        showLegacyMountUpgradeDialog();
+    }
+
+    private void showLegacyMountUpgradeDialog() {
+        SpannableStringBuilder msg = richText();
+        addNormal(msg, tr(
+                "本次更新优化了内置状态栏模块的加载方式，可改善部分应用（如大疆系等）在开启状态栏收窄后可能出现闪退的情况。\n\n"
+              + "点击下方「一键更新」后，再执行一次软重启即可完成升级，你当前的高度设置会完整保留。",
+                "This update improves how the built-in status bar module is loaded, helping prevent crashes in certain apps (such as DJI apps).\n\n"
+              + "Tap 'Update Now' below and perform one soft reboot to finish — your current height settings will be kept."));
+        showFeatureConfirmDialog(
+                tr("状态栏模块有一次常规更新", "Status Bar Module Update"),
+                msg,
+                tr("一键更新", "Update Now"), false,
+                () -> applyKsuAsync(true, getSelectedPortHeight(), getSelectedLandHeight(),
+                        getSelectedOuterEnabled(), getSelectedOuterHeight(), false, false),
+                null);
     }
 
     private void syncControlsFromState() {
@@ -1607,14 +2085,29 @@ public final class MainActivity extends Activity {
         if (clearSwitch != null) clearSwitch.setChecked(master && prefs.getBoolean("clear", false));
         if (ksuSwitch != null) ksuSwitch.setChecked(isKsuDesired());
         if (outerSwitch != null) outerSwitch.setChecked(isKsuDesired() && getSelectedOuterEnabled());
+        if (notifCompSwitch != null) notifCompSwitch.setChecked(master && prefs.getBoolean("notifWidthComp", false));
         int p = getSelectedPortHeight();
         int l = getSelectedLandHeight();
-        int pp = getSelectedPortPad();
-        int lp = getSelectedLandPad();
-        if (portHSlider != null) portHSlider.setProgress((p - KsuModuleManager.MIN_PORT_HEIGHT) / KsuModuleManager.STEP);
-        if (landHSlider != null) landHSlider.setProgress((l - KsuModuleManager.MIN_LAND_HEIGHT) / KsuModuleManager.STEP);
-        if (portPadSlider != null) portPadSlider.setProgress(pp);
-        if (landPadSlider != null) landPadSlider.setProgress(lp);
+        int maxP = Math.max(0, Math.max(p, KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
+        int maxL = Math.max(0, Math.max(l, KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
+        int pp = Math.min(maxP, getSelectedPortPad());
+        int lp = Math.min(maxL, getSelectedLandPad());
+        if (portHSlider != null) {
+            int pProg = Math.max(0, Math.min(portHSlider.getMax(), (p - ADV_MIN_PORT) / KsuModuleManager.STEP));
+            portHSlider.setProgress(pProg);
+        }
+        if (landHSlider != null) {
+            int lProg = Math.max(0, Math.min(landHSlider.getMax(), (l - ADV_MIN_LAND) / KsuModuleManager.STEP));
+            landHSlider.setProgress(lProg);
+        }
+        if (portPadSlider != null) {
+            portPadSlider.setMax(maxP);
+            portPadSlider.setProgress(pp);
+        }
+        if (landPadSlider != null) {
+            landPadSlider.setMax(maxL);
+            landPadSlider.setProgress(lp);
+        }
         suppressEvents = false;
     }
 
@@ -1735,6 +2228,19 @@ public final class MainActivity extends Activity {
             int maxL = Math.max(0, Math.max(landH, KsuModuleManager.MIN_VISUAL_HEIGHT) - 44);
             landPadBadge.setText(Math.min(maxL, landPad) + " px");
         }
+        if (advTip != null) {
+            int diff = Math.abs(portH - landH);
+            SpannableStringBuilder tipSb = richText();
+            if (diff > 24) {
+                addBold(tipSb, tr(
+                        "注意：当前竖横高度差 " + diff + " px（建议 ≤ 24 px，差值过大可能导致淘宝等应用旋屏压字）。\n",
+                        "Warning: Portrait/landscape diff is " + diff + " px (keep ≤ 24 px to avoid rotation overlap).\n"), dangerInk);
+            }
+            addNormal(tipSb, tr(
+                    "改高度需软重启，改位置需重启系统界面；点上方档位可复位。",
+                    "Height needs soft reboot; offset needs SystemUI restart. Tap a preset to reset."));
+            advTip.setText(tipSb);
+        }
 
         float alpha = editing ? 1f : 0.42f;
         if (tierSection != null) tierSection.setAlpha(alpha);
@@ -1747,10 +2253,57 @@ public final class MainActivity extends Activity {
         if (landHSlider != null) landHSlider.setEnabled(editing && !ksuBusy);
         if (portPadSlider != null) portPadSlider.setEnabled(editing);
         if (landPadSlider != null) landPadSlider.setEnabled(editing);
+
+        int actDpi = getActiveDpi();
+        if (dpiSection != null) dpiSection.setAlpha(master ? 1f : 0.42f);
+        if (notifCompRow != null) notifCompRow.setAlpha(master ? 1f : 0.42f);
+        if (notifCompSwitch != null) notifCompSwitch.setEnabled(master && !ksuBusy);
+        for (int i = 0; i < DPI_TIERS.length; i++) {
+            LinearLayout tile = dpiCards[i];
+            if (tile == null) continue;
+            boolean sel = (DPI_TIERS[i].dpi == actDpi);
+            tile.setEnabled(master && !ksuBusy);
+            if (sel) {
+                tile.setBackground(new RippleDrawable(
+                        ColorStateList.valueOf(rippleColor),
+                        roundRect(accentContainer, 18, accent, 1.5f),
+                        roundRect(0xffffffff, 18, 0, 0)));
+                dpiTitles[i].setTextColor(accent);
+                dpiMetrics[i].setTextColor(accent);
+                dpiDescs[i].setTextColor(ink);
+            } else {
+                tile.setBackground(new RippleDrawable(
+                        ColorStateList.valueOf(rippleColor),
+                        roundRect(pillBg, 18, cardStroke, 1f),
+                        roundRect(0xffffffff, 18, 0, 0)));
+                dpiTitles[i].setTextColor(ink);
+                dpiMetrics[i].setTextColor(secondary);
+                dpiDescs[i].setTextColor(muted);
+            }
+            if (dpiTags[i] != null && DPI_TIERS[i].tagZh != null) {
+                dpiTags[i].setBackground(roundRect(sel ? accent : cardBg, 999, 0, 0));
+                dpiTags[i].setTextColor(sel ? onAccent : accent);
+            }
+        }
+        if (dpiSummaryHint != null) {
+            if (!master) {
+                dpiSummaryHint.setTextColor(muted);
+                dpiSummaryHint.setText(tr("请先开启「启用 FoldNav」总开关", "Enable FoldNav master switch first"));
+            } else {
+                dpiSummaryHint.setTextColor(secondary);
+                dpiSummaryHint.setText(enMode
+                        ? ("Active: " + dpiDisplayName(actDpi) + " (Inner sw " + Math.round(1672f * 160f / actDpi) + " dp · Cover sw " + Math.round(1168f * 160f / actDpi) + " dp)")
+                        : ("当前生效：" + dpiDisplayName(actDpi) + "（内屏 sw " + Math.round(1672f * 160f / actDpi) + " dp · 外屏 sw " + Math.round(1168f * 160f / actDpi) + " dp）"));
+            }
+        }
     }
 
     private void save(SharedPreferences.Editor edit) {
         edit.putInt("revision", prefs.getInt("revision", 0) + 1).apply();
+        try {
+            sendBroadcast(new Intent("local.foldnav.ACTION_RELOAD_SYSUI"));
+        } catch (Throwable ignored) {
+        }
         refresh();
     }
 
@@ -1828,6 +2381,11 @@ public final class MainActivity extends Activity {
                 barChipOuter.setTextColor(secondary);
             }
         }
+        if (barChipDpi != null) {
+            int actDpi = getActiveDpi();
+            barChipDpi.setText("DPI " + actDpi);
+            barChipDpi.setTextColor(actDpi != 440 ? accent : secondary);
+        }
 
         String timeStr = loaded > 0
                 ? new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date(loaded))
@@ -1856,8 +2414,8 @@ public final class MainActivity extends Activity {
                 setHeroPill(tr("● 待软重启", "● Soft Reboot"), amberContainer, amberAccent);
                 heroTitle.setTextColor(ink);
                 heroTitle.setText(tr("已关闭 · 待软重启恢复原厂", "Disabled · Soft Reboot to Restore"));
-                heroSub.setText(tr("总开关与 KSU 模块已卸载，软重启后彻底恢复原厂",
-                        "Master switch & KSU RRO uninstalled; soft reboot to restore stock"));
+                heroSub.setText(tr("总开关已关闭且 KSU 模块已卸载，软重启后恢复原厂",
+                        "Master switch off & KSU RRO uninstalled; soft reboot to restore stock"));
                 heroActionBtn.setVisibility(View.VISIBLE);
                 heroActionBtn.setText(tr("立即软重启恢复原厂", "Soft Reboot to Restore"));
                 heroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
@@ -1885,9 +2443,6 @@ public final class MainActivity extends Activity {
         } else if (pendingSoftReboot) {
             setHeroPill(tr("● 待软重启", "● Soft Reboot"), amberContainer, amberAccent);
             heroTitle.setTextColor(ink);
-            heroTitle.setText(enMode
-                    ? ("Switched to " + selectedLabel)
-                    : ("已切换至" + selectedLabel));
             boolean outerWant = ksuOn && getSelectedOuterEnabled();
             int targetOuter = getSelectedOuterHeight();
             String curOuterSuffix = activeOuterRro > 0
@@ -1904,9 +2459,18 @@ public final class MainActivity extends Activity {
                     ? (enMode ? ("P" + targetPort + "/L" + targetLand + tgtOuterSuffix + " px")
                               : ("竖" + targetPort + "/横" + targetLand + tgtOuterSuffix + " px"))
                     : tr("原厂 140 px", "Stock 140 px");
-            heroSub.setText(enMode
-                    ? ("Active " + curText + " → Target " + tgtText + " · Soft reboot to apply")
-                    : ("当前生效 " + curText + " → 目标 " + tgtText + " · 软重启全局对齐"));
+            if (legacyMountUpgradeStaged && curText.equals(tgtText)) {
+                heroTitle.setText(tr("状态栏模块已更新", "Status Bar Module Updated"));
+                heroSub.setText(tr("已完成兼容升级，执行一次软重启即可生效（原高度设置已保留）",
+                        "Compatibility update ready · Soft reboot once to apply (heights preserved)"));
+            } else {
+                heroTitle.setText(enMode
+                        ? ("Switched to " + selectedLabel)
+                        : ("已切换至" + selectedLabel));
+                heroSub.setText(enMode
+                        ? ("Active " + curText + " → Target " + tgtText + " · Soft reboot to apply")
+                        : ("当前生效 " + curText + " → 目标 " + tgtText + " · 软重启全局对齐"));
+            }
             heroActionBtn.setVisibility(View.VISIBLE);
             heroActionBtn.setText(tr("立即软重启生效", "Soft Reboot Now"));
             heroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
@@ -1969,7 +2533,7 @@ public final class MainActivity extends Activity {
             }
         }
 
-        updateBarHeroCard(enabled, pendingSoftReboot, ksuOn, selectedLabel, targetPort, targetLand, effActiveLand);
+        updateBarHeroCard(enabled, pendingSoftReboot, pendingSysUi, loaded, ksuOn, selectedLabel, targetPort, targetLand, effActiveLand);
         updateEnvironmentBanner();
         updateSettingsDiagnostics(loaded, timeStr);
         updateTabUI();
@@ -1977,7 +2541,7 @@ public final class MainActivity extends Activity {
         invalidateBlurOverlays();
     }
 
-    private void updateBarHeroCard(boolean enabled, boolean pendingSoftReboot, boolean ksuOn,
+    private void updateBarHeroCard(boolean enabled, boolean pendingSoftReboot, boolean pendingSysUi, long loaded, boolean ksuOn,
                                    String selectedLabel, int targetPort, int targetLand, int effActiveLand) {
         if (barHero == null || barHeroPill == null) return;
         barHero.setBackground(fluentCardBg(cardBg, 24));
@@ -1995,7 +2559,7 @@ public final class MainActivity extends Activity {
             barHeroTitle.setText(tr("请先在「导航」开启总开关", "Enable Master Switch First"));
             barHeroSub.setText(activePortRro > 0
                     ? tr("当前系统仍有旧 RRO 生效，请按提示卸载并软重启", "Old RRO still active; uninstall & soft reboot.")
-                    : tr("开启总开关后可自定义内屏与外屏状态栏高度", "Turn on master switch to customize status bar."));
+                    : tr("开启总开关后可自定义状态栏高度与双屏显示缩放", "Turn on master switch to customize display settings."));
             barHeroActionBtn.setVisibility(View.GONE);
         } else if (pendingSoftReboot) {
             boolean outerWant = ksuOn && getSelectedOuterEnabled();
@@ -2017,38 +2581,63 @@ public final class MainActivity extends Activity {
             barHeroPill.setText(tr("● 待软重启", "● Soft Reboot"));
             barHeroPill.setBackground(roundRect(amberContainer, 999, 0, 0));
             barHeroPill.setTextColor(amberAccent);
-            barHeroTitle.setText(ksuOn
-                    ? (enMode ? ("Target · " + selectedLabel) : ("目标 · " + selectedLabel))
-                    : tr("目标 · 恢复原厂高度", "Target · Stock Height"));
-            barHeroSub.setText(enMode
-                    ? ("Active " + curText + " → " + tgtText + " px · Soft reboot to apply")
-                    : ("当前 " + curText + " → 目标 " + tgtText + " px · 软重启全局生效"));
+            if (legacyMountUpgradeStaged && curText.equals(tgtText)) {
+                barHeroTitle.setText(tr("状态栏模块已更新", "Status Bar Module Updated"));
+                barHeroSub.setText(tr("已完成兼容升级，软重启一次即可生效", "Compatibility update ready · Soft reboot once to apply"));
+            } else {
+                barHeroTitle.setText(ksuOn
+                        ? (enMode ? ("Target · " + selectedLabel) : ("目标 · " + selectedLabel))
+                        : tr("目标 · 恢复原厂高度", "Target · Stock Height"));
+                barHeroSub.setText(enMode
+                        ? ("Active " + curText + " → " + tgtText + " px · Soft reboot to apply")
+                        : ("当前 " + curText + " → 目标 " + tgtText + " px · 软重启全局生效"));
+            }
             barHeroActionBtn.setVisibility(View.VISIBLE);
             barHeroActionBtn.setText(tr("立即软重启生效", "Soft Reboot Now"));
             barHeroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
             barHeroActionBtn.setTextColor(dark ? 0xff1c1200 : 0xffffffff);
             barHeroActionBtn.setOnClickListener(v -> confirmRestart(true));
-        } else if (activePortRro > 0) {
-            String outerActive = activeOuterRro > 0
-                    ? (enMode ? (" · C " + activeOuterRro) : (" · 外 " + activeOuterRro))
-                    : "";
+        } else if (loaded > 0 && pendingSysUi) {
+            barHeroPill.setText(tr("● 待应用", "● Pending"));
+            barHeroPill.setBackground(roundRect(amberContainer, 999, 0, 0));
+            barHeroPill.setTextColor(amberAccent);
+            barHeroTitle.setText(tr("设置已修改 · 重启系统界面生效", "Changes Pending · Restart SystemUI"));
+            barHeroSub.setText(tr("通知栏宽度补偿或文字位置微调已变更 · 点回原状态可自动回撤",
+                    "Shade width or icon offset changed · Revert toggle to cancel"));
+            barHeroActionBtn.setVisibility(View.VISIBLE);
+            barHeroActionBtn.setText(tr("重启系统界面生效", "Restart SystemUI"));
+            barHeroActionBtn.setBackground(roundRect(amberAccent, 999, 0, 0));
+            barHeroActionBtn.setTextColor(dark ? 0xff1c1200 : 0xffffffff);
+            barHeroActionBtn.setOnClickListener(v -> confirmRestart(false));
+        } else if (activePortRro > 0 || getActiveDpi() != 440) {
+            int actDpi = getActiveDpi();
             barHeroPill.setText(tr("● 已生效", "● Active"));
             barHeroPill.setBackground(roundRect(accentContainer, 999, 0, 0));
             barHeroPill.setTextColor(accent);
-            barHeroTitle.setText(enMode
-                    ? (selectedLabel + " · P " + activePortRro + "/L " + effActiveLand + outerActive + " px")
-                    : (selectedLabel + " · 竖 " + activePortRro + "/横 " + effActiveLand + outerActive + " px"));
-            barHeroSub.setText(activeOuterRro > 0
-                    ? tr("内屏与外屏借位 RRO 均已全局生效", "Inner & cover borrow RROs active globally")
-                    : tr("内屏双静态 RRO 已全局生效 · 外屏维持原厂 126 px", "Inner RROs active · Cover at stock 126 px"));
+            if (activePortRro > 0) {
+                String outerActive = activeOuterRro > 0
+                        ? (enMode ? (" · C " + activeOuterRro) : (" · 外 " + activeOuterRro))
+                        : "";
+                String dpiSuffix = actDpi != 440 ? (" · " + actDpi + " dpi") : "";
+                barHeroTitle.setText(enMode
+                        ? (selectedLabel + " · P " + activePortRro + "/L " + effActiveLand + outerActive + dpiSuffix)
+                        : (selectedLabel + " · 竖 " + activePortRro + "/横 " + effActiveLand + outerActive + dpiSuffix));
+                barHeroSub.setText(activeOuterRro > 0
+                        ? tr("内屏、外屏借位 RRO 与双屏显示缩放均已生效", "Inner/cover RROs & display scale active")
+                        : tr("内屏静态 RRO 已生效 · 外屏状态栏维持原厂 126 px", "Inner RRO active · Cover bar at stock 126 px"));
+            } else {
+                barHeroTitle.setText(tr("双屏显示缩放 · ", "Dual-Screen Scale · ") + dpiDisplayName(actDpi));
+                barHeroSub.setText(tr("系统原生 DPI 已对内外屏生效 · 状态栏维持原厂高度",
+                        "Native dual-screen DPI active · Stock bar height"));
+            }
             barHeroActionBtn.setVisibility(View.GONE);
         } else {
             barHeroPill.setText(tr("○ 未开启", "○ Stock"));
             barHeroPill.setBackground(roundRect(pillBg, 999, 0, 0));
             barHeroPill.setTextColor(secondary);
-            barHeroTitle.setText(tr("原厂状态栏高度", "Stock Status Bar Height"));
-            barHeroSub.setText(tr("开启下方 KernelSU 模块即可全局收窄内屏与外屏状态栏",
-                    "Enable KernelSU RRO below to shrink status bar globally"));
+            barHeroTitle.setText(tr("原厂显示参数", "Stock Display Settings"));
+            barHeroSub.setText(tr("可按需开启状态栏收窄（KernelSU RRO）或双屏 DPI 缩放",
+                    "Enable status bar RRO or dual-screen DPI scale below"));
             barHeroActionBtn.setVisibility(View.GONE);
         }
     }
@@ -2110,7 +2699,12 @@ public final class MainActivity extends Activity {
         if (envBanner == null || envBannerText == null) return;
         boolean master = isMasterEnabled();
         String warn = null;
-        if (master && isRotationEnabled() && isSystemGestureLineHidden()) {
+        boolean warnOpensLegacyUpgrade = false;
+        if (legacyMountPathDetected) {
+            warn = tr("状态栏模块有兼容性更新：可改善部分应用（如大疆系）闪退，点此即可一键更新（保留原档位，无需输命令）。",
+                      "Status bar module update available (improves app compatibility). Tap here to update in one tap.");
+            warnOpensLegacyUpgrade = true;
+        } else if (master && isRotationEnabled() && isSystemGestureLineHidden()) {
             warn = tr("环境提示：系统「隐藏手势提示线」已开启，旋转建议无法弹出；请前往 系统设置 → 桌面 → 系统导航方式 关闭。",
                       "Warning: System 'Hide full screen indicator' is ON. Turn it OFF in System Navigation for rotation suggestions.");
         } else if (master && ((activePortRro > 0 && activePortRro < 140 && lastPortraitCutoutTop > activePortRro)
@@ -2120,6 +2714,9 @@ public final class MainActivity extends Activity {
         } else if (ksuProbed && legacyModuleInstalled) {
             warn = tr("环境提示：检测到旧版独立模块 foldnav_innerbar_110，切换任意档位即可自动升级为统一托管。",
                       "Note: Legacy module foldnav_innerbar_110 detected. Pick any tier to migrate automatically.");
+        } else if (ksuProbed && !rootGrantedState && getActiveDpi() != 440) {
+            warn = tr("DPI 提醒：当前系统 DPI 为 " + getActiveDpi() + "，但设备未授权 Root；原生 DPI 不会随硬重启自动恢复，可在「显示」页一键复制无 Root 的 ADB 还原命令。",
+                      "DPI Notice: Active DPI is " + getActiveDpi() + " without Root. Native DPI persists across reboots; copy the root-free ADB reset command in Display.");
         } else if (ksuProbed && currentTab == 1 && (!rootGrantedState || !ksuAvailableState)) {
             warn = !rootGrantedState
                     ? tr("环境提示：未获取 Root 授权，全局状态栏 RRO 不可用（纯 LSPosed 导航与旋转功能不受影响）。",
@@ -2130,8 +2727,12 @@ public final class MainActivity extends Activity {
         if (warn != null) {
             envBannerText.setText(warn);
             envBanner.setVisibility(View.VISIBLE);
+            envBanner.setClickable(warnOpensLegacyUpgrade);
+            envBanner.setFocusable(warnOpensLegacyUpgrade);
+            envBanner.setOnClickListener(warnOpensLegacyUpgrade ? (v -> showLegacyMountUpgradeDialog()) : null);
         } else {
             envBanner.setVisibility(View.GONE);
+            envBanner.setOnClickListener(null);
         }
     }
 
@@ -2324,8 +2925,8 @@ public final class MainActivity extends Activity {
             sidebarPageTitle.setText(tr("导航与旋转", "Navigation"));
             sidebarPageHint.setText(tr("旋转建议 · 手势横条 · 底栏占位", "Rotation · Gesture pill · Bottom inset"));
         } else if (currentTab == 1) {
-            sidebarPageTitle.setText(tr("状态栏收窄", "Status Bar"));
-            sidebarPageHint.setText(tr("内屏四向紧凑 · 外屏借位高度", "Inner compact · Cover borrow height"));
+            sidebarPageTitle.setText(tr("显示与状态栏", "Display & Bar"));
+            sidebarPageHint.setText(tr("状态栏收窄 · 双屏显示缩放 DPI", "Status bar RRO · Dual-screen DPI"));
         } else {
             sidebarPageTitle.setText(tr("设置与环境", "Settings"));
             sidebarPageHint.setText(tr("外观配色 · 运行自检 · 一键还原", "Appearance · Diagnostics · Restore"));
@@ -2578,7 +3179,7 @@ public final class MainActivity extends Activity {
         LinearLayout autoUpdTexts = new LinearLayout(this);
         autoUpdTexts.setOrientation(LinearLayout.VERTICAL);
         autoUpdTexts.addView(text(tr("打开应用时自动检查更新", "Auto-Check Updates on Launch"), 15f, ink, true));
-        TextView autoSub = text(tr("每 24 小时静默检测 · 零后台耗电", "Every 24h on open · Zero background drain"), 12f, secondary, false);
+        TextView autoSub = text(tr("仅打开应用时检测（每 24 小时最多一次）", "Checked on app launch only (at most once every 24h)"), 12f, secondary, false);
         LinearLayout.LayoutParams aslp = new LinearLayout.LayoutParams(-1, -2);
         aslp.topMargin = dp(2);
         autoUpdTexts.addView(autoSub, aslp);
@@ -2600,14 +3201,20 @@ public final class MainActivity extends Activity {
                 settingsUpdateBadge, true, this::triggerUpdateCheck), -1, -2);
 
         maintBody.addView(makeSettingsActionRow(
+                tr("诊断日志与导出", "Diagnostic Logs & Export"),
+                tr("仅点击时按需抓取模块状态与 LSPosed 日志（无后台监听）",
+                   "On-demand status & LSPosed logs (no background polling)"),
+                chip(tr("查看", "View"), pillBg, ink), false, this::openDiagnosticLogViewer), -1, -2);
+
+        maintBody.addView(makeSettingsActionRow(
                 tr("GitHub 项目主页", "GitHub Repository"),
                 "github.com/Lcmagi/FoldNav · GPL-3.0",
                 chip(tr("打开", "Open"), pillBg, secondary), false, () -> openUrl(UpdateChecker.REPO_URL)), -1, -2);
 
         maintBody.addView(makeSettingsActionRow(
-                tr("一键彻底还原原厂", "One-Tap Factory Restore"),
-                tr("卸载前推荐：清理 KSU 模块与旋转建议键值，免输命令",
-                   "Before uninstalling: removes KSU RRO & rotation DB key"),
+                tr("一键还原原厂", "One-Tap Factory Restore"),
+                tr("卸载前推荐：清理 KSU 模块、恢复原厂 DPI 与旋转建议键值",
+                   "Before uninstalling: removes KSU RRO, resets DPI & rotation DB key"),
                 chip(tr("还原", "Reset"), dark ? 0xff3b1818 : 0xfffee2e2, dangerInk), false, this::confirmFactoryRestore), -1, -2);
 
         maintCard.addView(maintBody, -1, -2);
@@ -2643,18 +3250,27 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmFactoryRestore() {
+        SpannableStringBuilder frMsg = richText();
+        addNormal(frMsg, tr(
+                "将自动执行以下 4 项清理（无需手动输指令）：\n"
+              + "1. 卸载 KernelSU 全局状态栏高度模块并清理 @idmap 缓存；\n"
+              + "2. 通过系统原生 wm density reset 恢复内外屏原厂 DPI（440）；\n"
+              + "3. 清除系统库中残留的 show_rotation_suggestions 键值；\n"
+              + "4. 关闭 FoldNav 全部功能开关。\n\n",
+                "This will automatically:\n"
+              + "1. Uninstall the KernelSU status bar RRO module & clear @idmap caches;\n"
+              + "2. Reset both inner & cover display density to stock (440 dpi);\n"
+              + "3. Delete any residual show_rotation_suggestions secure setting;\n"
+              + "4. Turn off all FoldNav toggles.\n\n"));
+        addBold(frMsg, tr(
+                "提示：本操作需 Root 权限；若临时 Root 已失效，重新获取 Root 再点或用无 Root 方式还原 DPI 即可（" + ADB_RESET_DPI_CMD + "）。\n\n",
+                "Note: Requires Root. If temp Root is inactive, re-acquire Root or reset DPI without Root (" + ADB_RESET_DPI_CMD + ").\n\n"), amberAccent);
+        addNormal(frMsg, tr(
+                "完成后软重启（或卸载本应用后重启手机）即可恢复系统原厂状态。",
+                "Soft reboot (or uninstall & reboot) afterwards to restore stock."));
         showFeatureConfirmDialog(
-                tr("一键彻底还原原厂", "One-Tap Factory Restore"),
-                tr("将自动执行以下 3 项清理（全程免输指令）：\n"
-                   + "1. 卸载 KernelSU 全局状态栏高度模块并清理 @idmap 缓存；\n"
-                   + "2. 清除系统库中残留的 show_rotation_suggestions 键值，恢复折叠屏原厂状态；\n"
-                   + "3. 关闭 FoldNav 全部功能开关。\n\n"
-                   + "完成后软重启（或卸载本应用后重启手机）即可 100% 恢复原厂无残留。",
-                   "This will automatically:\n"
-                   + "1. Uninstall the KernelSU status bar RRO module & clear @idmap caches;\n"
-                   + "2. Delete any residual show_rotation_suggestions secure setting;\n"
-                   + "3. Turn off all FoldNav toggles.\n\n"
-                   + "Soft reboot (or uninstall & reboot) afterwards to restore 100% stock."),
+                tr("一键还原原厂", "One-Tap Factory Restore"),
+                frMsg,
                 tr("立即还原", "Restore Stock"), true,
                 () -> {
                     if (ksuBusy) return;
@@ -2679,7 +3295,9 @@ public final class MainActivity extends Activity {
                                         .putBoolean("clear", false)
                                         .putBoolean("ksuEnabled", false)
                                         .putBoolean("experimentalLayout", false)
-                                        .putBoolean("outerEnabled", false));
+                                        .putBoolean("outerEnabled", false)
+                                        .putBoolean("notifWidthComp", false)
+                                        .putInt("dpiPreset", 440));
                                 syncControlsFromState();
                                 Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
                             } else {
@@ -2689,6 +3307,178 @@ public final class MainActivity extends Activity {
                         });
                     }).start();
                 }, null);
+    }
+
+    private void openDiagnosticLogViewer() {
+        if (collectingLog) return;
+        collectingLog = true;
+        Toast.makeText(this, tr("正在按需抓取诊断日志…", "Collecting diagnostic logs…"), Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String report = LogExporter.collect(this, prefs);
+            runOnUiThread(() -> {
+                collectingLog = false;
+                if (isFinishing() || isDestroyed()) return;
+                showDiagnosticLogDialog(report);
+            });
+        }).start();
+    }
+
+    private void showDiagnosticLogDialog(String report) {
+        if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundRect(cardBg, 26, cardStroke, 1));
+        box.setPadding(dp(20), dp(20), dp(20), dp(18));
+
+        box.addView(text(tr("诊断日志", "Diagnostic Log"), 18f, ink, true));
+        TextView hint = text(tr("仅在打开本窗口时读取一次，无后台耗电；导出前可先检查全部内容。",
+                "Collected once on demand (no background polling). Review before exporting."), 12f, secondary, false);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+        hlp.topMargin = dp(4);
+        box.addView(hint, hlp);
+
+        ScrollView sv = new ScrollView(this);
+        sv.setBackground(roundRect(pillBg, 14, cardStroke, 0.75f));
+        sv.setPadding(dp(12), dp(10), dp(12), dp(10));
+        TextView logTv = new TextView(this);
+        logTv.setText(report);
+        logTv.setTextColor(ink);
+        logTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        logTv.setTypeface(Typeface.MONOSPACE);
+        logTv.setTextIsSelectable(true);
+        logTv.setLineSpacing(dp(2), 1f);
+        sv.addView(logTv, new ViewGroup.LayoutParams(-1, -2));
+
+        int maxLogH = Math.min(dp(360), (int) (getResources().getDisplayMetrics().heightPixels * 0.45f));
+        LinearLayout.LayoutParams svlp = new LinearLayout.LayoutParams(-1, maxLogH);
+        svlp.topMargin = dp(12);
+        box.addView(sv, svlp);
+
+        LinearLayout btnBar = new LinearLayout(this);
+        btnBar.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, -2);
+        barLp.topMargin = dp(14);
+
+        TextView closeBtn = text(tr("关闭", "Close"), 13.5f, ink, true);
+        closeBtn.setGravity(Gravity.CENTER);
+        closeBtn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor),
+                roundRect(pillBg, 999, 0, 0),
+                roundRect(0xffffffff, 999, 0, 0)));
+        closeBtn.setClickable(true);
+        closeBtn.setFocusable(true);
+        closeBtn.setOnClickListener(v -> dialog.dismiss());
+
+        TextView copyBtn = text(tr("复制", "Copy"), 13.5f, accent, true);
+        copyBtn.setGravity(Gravity.CENTER);
+        copyBtn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(rippleColor),
+                roundRect(accentContainer, 999, 0, 0),
+                roundRect(0xffffffff, 999, 0, 0)));
+        copyBtn.setClickable(true);
+        copyBtn.setFocusable(true);
+        copyBtn.setOnClickListener(v -> copyToClipboard(
+                "FoldNav Diagnostic Log", report,
+                tr("已复制完整诊断日志", "Copied diagnostic log")));
+
+        TextView exportBtn = text(tr("导出文件", "Export"), 13.5f, onAccent, true);
+        exportBtn.setGravity(Gravity.CENTER);
+        exportBtn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(0x33ffffff),
+                roundRect(accent, 999, 0, 0),
+                roundRect(0xffffffff, 999, 0, 0)));
+        exportBtn.setClickable(true);
+        exportBtn.setFocusable(true);
+        exportBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            startLogExport(report);
+        });
+
+        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        b1.rightMargin = dp(8);
+        LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        b2.rightMargin = dp(8);
+        btnBar.addView(closeBtn, b1);
+        btnBar.addView(copyBtn, b2);
+        btnBar.addView(exportBtn, new LinearLayout.LayoutParams(0, dp(42), 1.15f));
+        box.addView(btnBar, barLp);
+
+        dialog.setContentView(box);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.min(dp(420), getResources().getDisplayMetrics().widthPixels - dp(32));
+            win.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+            win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            win.setDimAmount(0.45f);
+        }
+        activeDialog = dialog;
+        dialog.show();
+    }
+
+    private void startLogExport(String report) {
+        pendingExportLogContent = report;
+        String fileName = LogExporter.defaultFileName();
+        try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("text/plain");
+            intent.putExtra(Intent.EXTRA_TITLE, fileName);
+            startActivityForResult(intent, REQ_EXPORT_LOG);
+        } catch (Throwable ignored) {
+            saveLogFallbackFile(fileName, report);
+        }
+    }
+
+    private void saveLogFallbackFile(String fileName, String report) {
+        try {
+            java.io.File dir = getExternalFilesDir(null);
+            if (dir == null) dir = getCacheDir();
+            java.io.File out = new java.io.File(dir, fileName);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                fos.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            Toast.makeText(this, tr("日志已导出至：", "Saved to: ") + out.getAbsolutePath(), Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, tr("导出失败：", "Export failed: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+        } finally {
+            pendingExportLogContent = null;
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_EXPORT_LOG) {
+            String content = pendingExportLogContent;
+            pendingExportLogContent = null;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && content != null) {
+                Uri uri = data.getData();
+                new Thread(() -> {
+                    boolean ok = false;
+                    String err = "";
+                    try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+                        if (os != null) {
+                            os.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            os.flush();
+                            ok = true;
+                        }
+                    } catch (Throwable t) {
+                        err = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                    }
+                    final boolean saved = ok;
+                    final String errMsg = err;
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        Toast.makeText(this, saved
+                                ? tr("诊断日志已成功导出", "Diagnostic log exported")
+                                : (tr("导出失败：", "Export failed: ") + errMsg), Toast.LENGTH_LONG).show();
+                    });
+                }).start();
+            }
+        }
     }
 
     private void openUrl(String url) {
@@ -2854,11 +3644,22 @@ public final class MainActivity extends Activity {
     private void confirmRestart(boolean framework) {
         if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
         String title = framework ? tr("软重启 Android", "Soft Reboot Android") : tr("重启系统界面", "Restart SystemUI");
-        String msg = framework
-                ? tr("将通过 Root 重启 Android 运行环境（zygote），使全局状态栏高度档位与系统界面同步生效。运行中的应用将被关闭，请先保存工作。",
-                     "Restarts Android runtime (zygote) via Root so global RRO heights take effect. Running apps will close.")
-                : tr("将通过 Root 重新加载系统界面，状态栏和导航栏会短暂消失约 2 秒。请勿在短时间内连续多次点击，以免触发 LSPosed 安全模式。",
-                     "Reloads SystemUI via Root (~2s). Avoid rapid repeated clicks to prevent triggering LSPosed safe mode.");
+        SpannableStringBuilder msg = richText();
+        if (framework) {
+            addNormal(msg, tr(
+                    "将通过 Root 重启 Android 运行环境（zygote），使全局状态栏高度档位与系统界面同步生效。\n\n",
+                    "Restarts Android runtime (zygote) via Root so global RRO heights take effect.\n\n"));
+            addBold(msg, tr(
+                    "运行中的应用将被关闭，请先保存工作；临时 Root 设备请避免短时间内频繁软重启。",
+                    "Running apps will close — save work first. Avoid rapid repeated soft reboots on temporary root."), dangerInk);
+        } else {
+            addNormal(msg, tr(
+                    "将通过 Root 重新加载系统界面，状态栏和导航栏会短暂消失约 2 秒。\n\n",
+                    "Reloads SystemUI via Root (~2s).\n\n"));
+            addBold(msg, tr(
+                    "请勿在短时间内连续多次点击，以免触发 LSPosed 安全模式。",
+                    "Avoid rapid repeated clicks to prevent triggering LSPosed safe mode."), dangerInk);
+        }
 
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -2869,7 +3670,11 @@ public final class MainActivity extends Activity {
         box.setPadding(dp(24), dp(22), dp(24), dp(20));
 
         box.addView(text(title, 18f, framework ? dangerInk : ink, true));
-        TextView body = text(msg, 14f, secondary, false);
+        TextView body = new TextView(this);
+        body.setText(msg);
+        body.setTextColor(secondary);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        body.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         body.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
         blp.topMargin = dp(10);
@@ -2929,7 +3734,7 @@ public final class MainActivity extends Activity {
             boolean ok = false;
             try {
                 String command = framework
-                        ? "setprop ctl.restart zygote"
+                        ? KsuModuleManager.buildSoftRebootCommand()
                         : "PID=$(pidof com.android.systemui); [ -n \"$PID\" ] && kill -TERM $PID";
                 Process process = new ProcessBuilder("su", "-c", command).start();
                 ok = process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
@@ -3028,19 +3833,23 @@ public final class MainActivity extends Activity {
         prefs.edit().remove("lastTab").apply();
 
         rootLayout = new FrameLayout(this);
+        rootLayout.setClipChildren(false);
 
         // ===== Strict Sibling Backdrop Source (silk gradient + SwipePager) =====
         backdropSource = new FrameLayout(this);
+        backdropSource.setClipChildren(false);
         GradientDrawable silkBg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR, new int[]{canvas, silkEnd});
         backdropSource.setBackground(silkBg);
 
         pager = new SwipePager(this);
+        pager.setClipChildren(false);
         for (int i = 0; i < 3; i++) {
             ScrollView sv = new ScrollView(this);
             sv.setBackgroundColor(Color.TRANSPARENT);
             sv.setFillViewport(true);
             sv.setClipToPadding(false);
+            sv.setClipChildren(false);
             sv.setForceDarkAllowed(false);
             sv.setVerticalScrollBarEnabled(false);
             sv.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
@@ -3051,6 +3860,8 @@ public final class MainActivity extends Activity {
             });
             LinearLayout body = new LinearLayout(this);
             body.setOrientation(LinearLayout.VERTICAL);
+            body.setClipToPadding(false);
+            body.setClipChildren(false);
             sv.addView(body, -1, -2);
             scrollPages[i] = sv;
             pageBodies[i] = body;
@@ -3120,7 +3931,7 @@ public final class MainActivity extends Activity {
         hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
         hero.setBackground(fluentCardBg(cardBg, 24));
-        hero.setElevation(dp(dark ? 6 : 2));
+        applyFluentShadow(hero, 24, false, false);
         hero.setPadding(dp(20), dp(16), dp(20), dp(16));
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
         hlp.topMargin = dp(8);
@@ -3182,11 +3993,11 @@ public final class MainActivity extends Activity {
         addMasterToggleRow(navCard);
         addRotationSection(navCard);
         hideRow = addChildToggleRow(navCard, tr("隐藏手势横条", "Hide Gesture Pill"),
-                tr("视觉隐藏小白条 · 保留系统旋转建议链路",
-                   "Hides pill visually while keeping rotation button"), "hide", true);
+                tr("替代系统隐藏小白条（系统隐藏会使旋转建议失效）· 即时生效",
+                   "Replaces system hide (which breaks rotation suggestion) · Instant"), "hide", true);
         clearRow = addChildToggleRow(navCard, tr("移除底部导航栏占位", "Remove Bottom Nav Inset"),
-                tr("收回底部 66 px 空白 · 不影响手势触发",
-                   "Reclaims 66 px bottom space cleanly"), "clear", false);
+                tr("配合上方开关收回底部 66 px 留白，保留手势与旋转建议",
+                   "Pairs with above to reclaim 66 px bottom space & keep gestures"), "clear", false);
 
         // ===== PAGE 1: Status Bar Compact =====
         LinearLayout barPage = pageBodies[1];
@@ -3194,7 +4005,7 @@ public final class MainActivity extends Activity {
         barHero = new LinearLayout(this);
         barHero.setOrientation(LinearLayout.VERTICAL);
         barHero.setBackground(fluentCardBg(cardBg, 24));
-        barHero.setElevation(dp(dark ? 6 : 2));
+        applyFluentShadow(barHero, 24, false, false);
         barHero.setPadding(dp(20), dp(16), dp(20), dp(16));
         LinearLayout.LayoutParams bhlp = new LinearLayout.LayoutParams(-1, -2);
         bhlp.topMargin = dp(8);
@@ -3225,10 +4036,14 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams bclp = new LinearLayout.LayoutParams(-1, -2);
         bclp.topMargin = dp(12);
         barChipTop = chip(tr("状态栏 -- px", "Bar -- px"), pillBg, ink);
+        barChipDpi = chip("DPI --", pillBg, secondary);
         barChipInner = chip(tr("内屏 --", "Inner --"), pillBg, accent);
         barChipOuter = chip(tr("外屏 --", "Cover --"), pillBg, secondary);
         barChipScreen = chip(tr("检测中", "Detecting"), pillBg, secondary);
         barChipsRow.addView(barChipTop, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams bg0 = new LinearLayout.LayoutParams(-2, -2);
+        bg0.leftMargin = dp(6);
+        barChipsRow.addView(barChipDpi, bg0);
         LinearLayout.LayoutParams bg1 = new LinearLayout.LayoutParams(-2, -2);
         bg1.leftMargin = dp(6);
         barChipsRow.addView(barChipInner, bg1);
@@ -3259,6 +4074,9 @@ public final class MainActivity extends Activity {
         LinearLayout outerCard = card(barPage, null);
         addOuterScreenSection(outerCard);
 
+        LinearLayout dpiCard = card(barPage, null);
+        addDpiSection(dpiCard);
+
         // ===== PAGE 2: Settings =====
         buildInlineSettingsPage(pageBodies[2]);
 
@@ -3282,7 +4100,7 @@ public final class MainActivity extends Activity {
         int glassRimCol = dark ? 0x26ffffff : cardStroke;
 
         innerTopPill = new FrameLayout(this);
-        innerTopPill.setElevation(dp(10));
+        applyFluentShadow(innerTopPill, 22, true, true);
         innerTopPillBlur = new BackdropBlurView(
                 this, backdropSource, dp(20), dp(22), false, glassTint, glassFill);
         innerTopPill.addView(innerTopPillBlur, new FrameLayout.LayoutParams(-1, -1));
@@ -3317,8 +4135,8 @@ public final class MainActivity extends Activity {
         LinearLayout topTabsRow = new LinearLayout(this);
         topTabsRow.setOrientation(LinearLayout.HORIZONTAL);
         String[] tabNames = enMode
-                ? new String[]{"Nav", "Status Bar", "Settings"}
-                : new String[]{"导航", "状态栏", "设置"};
+                ? new String[]{"Nav", "Display", "Settings"}
+                : new String[]{"导航", "显示", "设置"};
         for (int i = 0; i < 3; i++) {
             final int idx = i;
             TextView tv = text(tabNames[i], 13f, secondary, true);
@@ -3360,12 +4178,12 @@ public final class MainActivity extends Activity {
                 ColorStateList.valueOf(rippleColor),
                 roundRect(glassFill, 999, glassRimCol, 0.75f),
                 roundRect(0xffffffff, 999, 0, 0)));
-        powerBtn.setElevation(dp(10));
+        applyFluentShadow(powerBtn, 22, true, true);
         rootLayout.addView(powerBtn, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP | Gravity.END));
 
         // ===== FLOATING CHROME 4: Inner Wide Screen Collapsible Frosted Left Sidebar =====
         innerSidebar = new FrameLayout(this);
-        innerSidebar.setElevation(dp(14));
+        applyFluentShadow(innerSidebar, 26, false, true);
         innerSidebar.setVisibility(View.GONE);
         innerSidebarBlur = new BackdropBlurView(
                 this, backdropSource, dp(22), dp(26), false, glassTint, glassFill);
@@ -3432,7 +4250,7 @@ public final class MainActivity extends Activity {
 
         // ===== FLOATING CHROME 5: Outer Cover Screen Frosted Scroll-Morphing Bottom Capsule =====
         bottomCapsule = new FrameLayout(this);
-        bottomCapsule.setElevation(dp(12));
+        applyFluentShadow(bottomCapsule, 27, true, true);
         bottomCapsuleBlur = new BackdropBlurView(
                 this, backdropSource, dp(20), dp(27), false, glassTint, glassFill);
         bottomCapsule.addView(bottomCapsuleBlur, new FrameLayout.LayoutParams(-1, -1));
